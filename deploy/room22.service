@@ -1,0 +1,68 @@
+# Expects the project in /opt/room22, owned by root. If your Python is not
+# 3.14, change the version in ExecPaths.
+[Unit]
+Description=Room 22, an SSH honeypot
+Requires=room22.socket
+
+[Service]
+ExecStart=/opt/room22/.venv/bin/python -m room22 serve
+WorkingDirectory=/opt/room22
+Environment=PYTHONDONTWRITEBYTECODE=1 HOME=/nonexistent
+StateDirectory=room22
+StateDirectoryMode=0700
+UMask=0077
+Restart=on-failure
+RestartSec=5
+
+# 1. No way out: its own empty network. Visitors come in through the
+#    socket above, but the program cannot open any connection.
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+#    One hole is left: the door itself belongs to the real network. In our
+#    own test (tests/probe.py) we reset it and reached nginx through it. So
+#    "connect" is forbidden, and so are "shutdown" and io_uring, which are
+#    two ways around it that we also tried.
+SystemCallFilter=@system-service
+SystemCallFilter=~connect shutdown io_uring_setup io_uring_enter io_uring_register @privileged @resources @mount @debug
+SystemCallErrorNumber=EPERM
+
+# 2. No programs: only Python and its libraries can run. There is no shell.
+NoExecPaths=/
+ExecPaths=/usr/bin/python3.14 /usr/lib /opt/room22/.venv
+
+# 3. Nobody: a user that exists only while it runs, with no rights.
+DynamicUser=yes
+PrivateUsers=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+# 4. Nothing to see: no homes, no websites, no other programs.
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateIPC=yes
+ProtectProc=invisible
+ProcSubset=pid
+InaccessiblePaths=-/var/www -/var/log -/etc/ssh -/etc/nginx -/etc/cloudflared -/root
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+
+# 5. It cannot take the server down.
+MemoryMax=180M
+MemorySwapMax=64M
+CPUQuota=50%
+TasksMax=12
+LimitNOFILE=256
+LimitCORE=0

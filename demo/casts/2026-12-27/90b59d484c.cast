@@ -1,0 +1,11 @@
+{"version": 2, "width": 80, "height": 24, "timestamp": 1798414215, "room22": {"id": "90b59d484c", "ip": "127.0.0.1", "user": "root", "password": "123456", "client": "SSH-2.0-AsyncSSH_2.25.0", "hassh": "1ad792c147a8e901fde5b196a3f702ec"}}
+[0.079, "m", "cat /root/.bash_history"]
+[0.08, "o", "df -h\nls -la /srv/backup\n/usr/local/bin/nightly-backup.sh\ntail -50 /var/log/syslog\nmysqldump -h db-01 -u backup -p'gAVrhw2EVS62Ya' freight > /srv/backup/freight.sql\nsystemctl restart cron\nnano /root/notes.txt\nexit\n"]
+[0.788, "m", "cat /etc/shadow"]
+[0.789, "o", "root:$6$HhPKQQ0WYIE/.4Aj$HhPKQQ0WYIE/.4Aj1FP0c/Lqg4j2lfvQVdbp5yzACrS0mdEJVCIvIi9zikOmag8TajOB42kljobW9/dtqgbCgQ:20438:0:99999:7:::\ndaemon:*:20437:0:99999:7:::\nbin:*:20452:0:99999:7:::\nsys:*:20467:0:99999:7:::\nsync:*:20256:0:99999:7:::\ngames:*:20273:0:99999:7:::\nman:*:20551:0:99999:7:::\nmail:*:20377:0:99999:7:::\nwww-data:*:20540:0:99999:7:::\nbackup:*:20361:0:99999:7:::\nnobody:*:20308:0:99999:7:::\nsyslog:*:20367:0:99999:7:::\nsshd:*:20415:0:99999:7:::\nubuntu:$6$w6sqN/PEbNotzfL0$w6sqN/PEbNotzfL0Tc9vrx6UzXHNRDmP3vEM4RFB3q/Gfv.E5sdyhuOYrxXTwS2ERsshL7wsL7KbrnRordi5xg:20433:0:99999:7:::\ntomas:$6$hEERZ.14ovLY07JO$hEERZ.14ovLY07JO3xyLTB3tADOHCFF1QD.yL7fnZ2gPcXGrw/VxAhb.MI9leDo8AAYRAockoQJBoa5j7c.Akg:20521:0:99999:7:::\nnoor:$6$blkGdIy/9Cazkr.G$blkGdIy/9Cazkr.GD4zq4yzxa3pYhhu8qFoyzPrxskwnDtWM4Riv5R9gHTQQ1f3ikaOwq8NZDmHcXOUjuYh..Q:20290:0:99999:7:::\nadmin:$6$J96bl3kgDytB409K$J96bl3kgDytB409KijfOY9TODrLyXShQRZhAbvRUhMuvYa8z/NBOi9maPVr0iX8zNufJCc1MmN2r9PcIiNPq8g:20354:0:99999:7:::\ndeploy:$6$yEtcFFD/I1I3SS3Y$yEtcFFD/I1I3SS3YrsUISXCR7grqTPrBjJs9uv56ja5FSDI5q2zqsSINa9MTqcRTpZTJE3wQvHpoBfSspx4DDA:20422:0:99999:7:::\n"]
+[1.573, "m", "ls -la /root/.ssh /home/*/.ssh"]
+[1.574, "o", "/root/.ssh:\ntotal 12\ndrwx------ 2 root root 4096 Feb 13  2026 .\ndrwx------ 2 root root 4096 Sep  7  2025 ..\n-rw------- 1 root root    0 Dec  9  2025 authorized_keys\n\n/home/tomas/.ssh:\ntotal 8\ndrwx------ 2 tomas tomas 4096 Nov  9  2025 .\ndrwxr-xr-x 2 tomas tomas 4096 Oct 17  2025 ..\n"]
+[2.279, "m", "cat /opt/borealine/.env"]
+[2.28, "o", "APP_NAME=customs-portal\nDB_HOST=10.85.59.120\nDB_USER=portal\nDB_PASS=TY5kLDZsZX4W4J\n"]
+[2.986, "m", "find / -name '*.env' -type f"]
+[2.99, "o", "/opt/borealine/.env\n"]

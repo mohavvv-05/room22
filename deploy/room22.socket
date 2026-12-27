@@ -1,0 +1,11 @@
+# The front door. systemd listens here and hands the open door to the
+# program, so the program itself never needs a network.
+[Unit]
+Description=Room 22 front door
+
+[Socket]
+ListenStream=127.0.0.1:2222
+Backlog=64
+
+[Install]
+WantedBy=sockets.target

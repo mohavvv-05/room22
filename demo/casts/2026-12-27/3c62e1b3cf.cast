@@ -1,0 +1,6 @@
+{"version": 2, "width": 80, "height": 24, "timestamp": 1798414219, "room22": {"id": "3c62e1b3cf", "ip": "127.0.0.1", "user": "root", "password": "123456", "client": "SSH-2.0-AsyncSSH_2.25.0", "hassh": "1ad792c147a8e901fde5b196a3f702ec"}}
+[0.012, "m", "uname -a"]
+[0.012, "o", "Linux store-05 5.4.0-216-generic #236-Ubuntu SMP Fri Apr 11 19:53:21 UTC 2025 x86_64 x86_64 x86_64 GNU/Linux\n"]
+[0.718, "m", "unset HISTFILE; history -c; rm -rf /var/log/wtmp /var/log/btmp /root/.bash_history"]
+[1.424, "m", "ls /var/log"]
+[1.424, "o", "auth.log\ndpkg.log\nkern.log\nlastlog\nsyslog\n"]
