@@ -43,7 +43,7 @@ Most attackers are programs: they try server after server and leave in seconds. 
 | Build server | Ubuntu 22.04 | Docker with containers you can enter, pipelines, Ansible, cloud keys |
 | Gate cameras | Ubuntu 20.04 | an NVIDIA RTX A5000 that reads number plates, models, training data |
 
-A random seed decides the names, addresses, passwords and hardware, so no two companies are the same. You can also put the web server, the database or the machine with the graphics card at the entrance (`front` in `room22.toml`).
+A random seed decides the names, addresses, passwords and hardware, so no two companies are the same. You can also put the web server, the database or the machine with the graphics card at the entrance (`front` in `room22.toml`). On my own server, attackers enter the machine with the graphics card: it gives them something to fight over.
 
 ## What it records
 
@@ -139,7 +139,7 @@ attacker ──> systemd ──> front door ──────> pipe ──> sto
 `tests/probe.py` plays an attacker who already controls the program. It tries 67 ways out of the two rooms, and all of them are closed. While I built version 1 it found three real holes: the front door could be reset and used to call out, TCP Fast Open could do the same, and the program could talk to D-Bus.
 
 ```bash
-tests/run.sh       # 56 tests, about four minutes
+tests/run.sh       # 57 tests, about four minutes
 tests/escape.sh    # the ways out, needs sudo and systemd
 ```
 

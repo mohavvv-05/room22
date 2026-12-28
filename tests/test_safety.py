@@ -10,6 +10,7 @@ import ast
 import os
 import random
 import resource
+import subprocess
 import sys
 import time
 import unittest
@@ -110,6 +111,21 @@ class Safety(unittest.TestCase):
                     self.assertIn(n.module, allowed, name)
                 if isinstance(n, ast.Call) and isinstance(n.func, ast.Name):
                     self.assertNotIn(n.func.id, {'open', 'exec', 'eval', 'compile', '__import__', 'globals', 'input', 'breakpoint'}, name)
+
+    def test_1c_every_file_can_be_loaded_first(self):
+        """Two files that need each other only work in one order, and then a command like "room22 company" stops."""
+        code = '''
+import importlib, os, sys
+for name in sorted(f[:-3] for f in os.listdir('room22') if f.endswith('.py') and f != '__main__.py'):
+    for old in [m for m in sys.modules if m.startswith('room22')]:
+        del sys.modules[old]
+    try:
+        importlib.import_module('room22.' + name)
+    except ImportError as e:
+        print(name, e)
+'''
+        out = subprocess.run([sys.executable, '-W', 'ignore', '-c', code], cwd=os.path.dirname(FOLDER), capture_output=True, text=True, timeout=60)
+        self.assertEqual((out.stdout, out.stderr), ('', ''))
 
     def test_1b_only_the_bell_may_call_out(self):
         """No file can start a connection or a program, except bell.py, and nobody loads bell.py."""

@@ -14,7 +14,7 @@ from .company import DOMAIN, KEYS
 from .living import traffic
 from .node import DiskError, Node
 from .shell import Shell
-from .system import short, state
+from . import system
 from .world import elf
 
 SCRIPT = re.compile(r'\.(sh|txt|pl|py|php|html?|json|conf|ya?ml)$')
@@ -560,7 +560,7 @@ def sockets(sh):
     rows = []
     for kind, addr, port, prog, pid in w.ports:
         unit = next((s for s in w.services.values() if s['pid'] == pid), None)
-        on, now_, _ = state(sh, unit) if unit else (True, pid, 0)
+        on, now_, _ = system.state(sh, unit) if unit else (True, pid, 0)
         if on:
             rows.append((kind, 'LISTEN' if kind == 'tcp' else 'UNCONN', '%s:%d' % (addr, port), '0.0.0.0:*', prog.rstrip(':'), now_))
     rows.append(('tcp', 'ESTAB', '%s:22' % w.ip, '%s:%d' % (sh.visitor, sh.visitor_port), 'sshd', sh.chain[0]['pid']))
@@ -609,7 +609,7 @@ def lsof(sh, args, io):
         if pids is None or str(p['pid']) in pids:
             name = p.get('exe') or p['cmd'].split()[0]
             for fd, kind, what in (('cwd', 'DIR', '/'), ('rtd', 'DIR', '/'), ('txt', 'REG', name)):
-                io.out('%-9s %5d %-27s %-8s %4s %9s %18s %9d %10d %s\n' % (short(p['cmd'])[:9], p['pid'], '', p['user'][:8], fd, kind, '252,1', 4096 if kind == 'DIR' else p['rss'] * 4, 2 if kind == 'DIR' else 131000 + p['pid'], what))
+                io.out('%-9s %5d %-27s %-8s %4s %9s %18s %9d %10d %s\n' % (system.short(p['cmd'])[:9], p['pid'], '', p['user'][:8], fd, kind, '252,1', 4096 if kind == 'DIR' else p['rss'] * 4, 2 if kind == 'DIR' else 131000 + p['pid'], what))
 
 
 @program('arp', 'route', at='/usr/sbin')

@@ -6,10 +6,11 @@ the logs all read the same line, so they always agree.
     (unit, description, [(user, command, memory in kB)], [(protocol, address, port)])
 """
 import base64
+import hashlib
 
 from .company import DAY, DOMAIN, NAME, mark
-from .gpu import CARD, furnish as card_files
 from .library import shelf
+from .node import Node
 from .systems import DEBIAN11, ROCKY8, SLIM, UBUNTU20, UBUNTU22
 
 ALL = '0.0.0.0'
@@ -231,6 +232,31 @@ def build(w):
 
 
 # --- 6. The camera at the gate: Ubuntu 20.04 with a graphics card --------------
+CARD = {'name': 'NVIDIA RTX A5000', 'mem': 24564, 'watt': 230, 'driver': '535.183.01', 'cuda': '12.2', 'chip': 'GA102GL [RTX A5000]'}
+
+
+def card_uuid(w):
+    h = hashlib.md5(('card:' + w.uuid).encode(), usedforsecurity=False).hexdigest()
+    return 'GPU-%s-%s-%s-%s-%s' % (h[:8], h[8:12], h[12:16], h[16:20], h[20:])
+
+
+def card_files(w):
+    """The files of the driver."""
+    g = w.gpu
+    w.file('/proc/driver/nvidia/version', 'NVRM version: NVIDIA UNIX x86_64 Kernel Module  %s  Sun May 12 19:39:15 UTC 2024\nGCC version:  gcc version 9.4.0 (Ubuntu 9.4.0-1ubuntu1~20.04.2) \n' % g['driver'], size=0, mode=0o444)
+    w.file('/proc/driver/nvidia/gpus/0000:00:06.0/information', 'Model: \t\t %s\nIRQ:   \t\t 38\nGPU UUID: \t %s\nVideo BIOS: \t 94.02.6d.00.04\nBus Type: \t PCIe\nDMA Size: \t 47 bits\nDMA Mask: \t 0x7fffffffffff\nBus Location: \t 0000:00:06.0\nDevice Minor: \t 0\n'
+           % (g['name'], card_uuid(w)), size=0, mode=0o444)
+    for name in ('nvidia0', 'nvidiactl', 'nvidia-modeset', 'nvidia-uvm', 'nvidia-uvm-tools'):
+        w.disk.add('/dev/' + name, Node('c', '', mode=0o666, mtime=w.boot))
+    w.modules += ['nvidia_uvm', 'nvidia_drm', 'nvidia_modeset', 'nvidia', 'drm_kms_helper', 'drm']
+    w.folder('/usr/local/cuda-12.2/bin')
+    w.folder('/usr/local/cuda-12.2/lib64')
+    w.link('/usr/local/cuda', '/usr/local/cuda-12.2')
+    w.file('/usr/local/cuda-12.2/version.json', '{\n   "cuda" : {\n      "name" : "CUDA SDK",\n      "version" : "12.2.20230823"\n   },\n   "nvidia_driver" : {\n      "name" : "NVIDIA Linux Driver",\n      "version" : "535.104.05"\n   }\n}\n')
+    w.sized('/usr/lib/x86_64-linux-gnu/libnvidia-ml.so.' + g['driver'], 2070856)
+    w.link('/usr/lib/x86_64-linux-gnu/libnvidia-ml.so.1', 'libnvidia-ml.so.' + g['driver'])
+
+
 def gpu(w):
     a, b = w.co.people[:2]
     f, build = w.co.facts, w.co.facts['build']

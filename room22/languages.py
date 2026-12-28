@@ -7,7 +7,7 @@ import re
 
 from .commands import options, program
 from .node import DiskError, Node
-from .sums import math
+from . import sums
 
 CALLS = re.compile(r'(?:os\.system|os\.popen|subprocess\.\w+|system|exec|popen|shell_exec|passthru|`)\s*\(?\s*(\[[^\]]*\]|"(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\')')
 STRING = re.compile(r'"((?:[^"\\]|\\.)*)"|\'((?:[^\'\\]|\\.)*)\'')
@@ -66,7 +66,7 @@ def value(text, names):
     if text in names:
         return names[text]
     if re.fullmatch(r'[\d\s+*/%()-]{1,80}', text) and re.search(r'\d', text):
-        return str(math(text.replace('//', '/')))
+        return str(sums.math(text.replace('//', '/')))
     return None
 
 
@@ -106,10 +106,10 @@ def language(sh, args, io):
         sh.script(command, ['sh'], io)
     for m in re.finditer(r'\bprint\b\s*\(?\s*((?:"(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\'))', code[:20000]):
         io.out(strings(m[1])[0] + ('\n' if not perl else ''))
-    sums = re.fullmatch(r'\s*print\s*\(?\s*([\d\s+*/%()-]{1,80}?)\)?\s*;?\s*', code)
-    if sums and re.search(r'\d', sums[1]):
-        text = sums[1] + ')' * (sums[1].count('(') - sums[1].count(')'))
-        io.out(str(math(text)) + ('\n' if not perl else ''))
+    found = re.fullmatch(r'\s*print\s*\(?\s*([\d\s+*/%()-]{1,80}?)\)?\s*;?\s*', code)
+    if found and re.search(r'\d', found[1]):
+        text = found[1] + ')' * (found[1].count('(') - found[1].count(')'))
+        io.out(str(sums.math(text)) + ('\n' if not perl else ''))
 
 
 @program('gcc', 'cc', 'make', on='nowhere')

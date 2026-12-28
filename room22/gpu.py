@@ -4,15 +4,13 @@ In our recordings attackers asked for "nvidia-smi" again and again: a big
 card is worth money. So one machine has one. The numbers move like those of
 a real card, and a miner that somebody "starts" makes it hot.
 """
-import hashlib
 import re
 import time
 
 from .apps import Rest
 from .commands import options, program
 from .living import wave
-
-CARD = {'name': 'NVIDIA RTX A5000', 'mem': 24564, 'watt': 230, 'driver': '535.183.01', 'cuda': '12.2', 'chip': 'GA102GL [RTX A5000]'}
+from .machines import card_uuid
 
 
 def users(sh):
@@ -29,16 +27,11 @@ def now(sh):
             'fan': 71 if mining else 30, 'state': 'P2' if use else 'P8', 'clock': 1695 if use else 210}
 
 
-def uuid(sh, world=None):
-    h = hashlib.md5(('card:' + (world or sh.world).uuid).encode(), usedforsecurity=False).hexdigest()
-    return 'GPU-%s-%s-%s-%s-%s' % (h[:8], h[8:12], h[12:16], h[16:20], h[20:])
-
-
 FIELDS = {
     'name': (lambda sh, n: sh.world.gpu['name'], ''), 'gpu_name': (lambda sh, n: sh.world.gpu['name'], ''), 'count': (lambda sh, n: 1, ''), 'index': (lambda sh, n: 0, ''),
     'driver_version': (lambda sh, n: sh.world.gpu['driver'], ''), 'memory.total': (lambda sh, n: sh.world.gpu['mem'], 'MiB'), 'memory.used': (lambda sh, n: n['mem'], 'MiB'), 'memory.free': (lambda sh, n: sh.world.gpu['mem'] - n['mem'], 'MiB'),
     'utilization.gpu': (lambda sh, n: n['util'], '%'), 'utilization.memory': (lambda sh, n: n['util'] // 3, '%'), 'temperature.gpu': (lambda sh, n: n['temp'], ''), 'power.draw': (lambda sh, n: '%d.%02d' % (n['watt'], n['clock'] % 100), 'W'),
-    'power.limit': (lambda sh, n: '%d.00' % sh.world.gpu['watt'], 'W'), 'fan.speed': (lambda sh, n: n['fan'], '%'), 'pstate': (lambda sh, n: n['state'], ''), 'uuid': (lambda sh, n: uuid(sh), ''), 'gpu_uuid': (lambda sh, n: uuid(sh), ''),
+    'power.limit': (lambda sh, n: '%d.00' % sh.world.gpu['watt'], 'W'), 'fan.speed': (lambda sh, n: n['fan'], '%'), 'pstate': (lambda sh, n: n['state'], ''), 'uuid': (lambda sh, n: card_uuid(sh.world), ''), 'gpu_uuid': (lambda sh, n: card_uuid(sh.world), ''),
     'pci.bus_id': (lambda sh, n: '00000000:00:06.0', ''), 'gpu_bus_id': (lambda sh, n: '00000000:00:06.0', ''), 'clocks.gr': (lambda sh, n: n['clock'], 'MHz'), 'clocks.sm': (lambda sh, n: n['clock'], 'MHz'), 'clocks.mem': (lambda sh, n: 8000 if n['util'] else 405, 'MHz'),
     'timestamp': (lambda sh, n: time.strftime('%Y/%m/%d %H:%M:%S.000', time.gmtime(sh.now())), '')}
 
@@ -70,7 +63,7 @@ def nvidia_smi(sh, args, io):
                '    -L,   --list-gpus           Display a list of GPUs connected to the system.\n    -q,   --query               Display GPU or Unit info.\n    -l,   --loop=               Probe until Ctrl+C at specified second interval.\n' % sh.world.gpu['driver'])
         return 0
     if '-L' in args or '--list-gpus' in args:
-        io.out('GPU 0: %s (UUID: %s)\n' % (sh.world.gpu['name'], uuid(sh)))
+        io.out('GPU 0: %s (UUID: %s)\n' % (sh.world.gpu['name'], card_uuid(sh.world)))
         return 0
     m = re.search(r'--query-(gpu|compute-apps|accounted-apps)=(\S+)', words)
     if m:
@@ -81,7 +74,7 @@ def nvidia_smi(sh, args, io):
         names = m[2].split(',')[:20]
         table = FIELDS if m[1] == 'gpu' else {}
         rows = [None] if m[1] == 'gpu' else users(sh)
-        apps = {'pid': lambda p, x: p['pid'], 'process_name': lambda p, x: p.get('exe') or p['cmd'].split()[0], 'name': lambda p, x: p.get('exe') or p['cmd'].split()[0], 'used_memory': lambda p, x: x, 'used_gpu_memory': lambda p, x: x, 'gpu_uuid': lambda p, x: uuid(sh)}
+        apps = {'pid': lambda p, x: p['pid'], 'process_name': lambda p, x: p.get('exe') or p['cmd'].split()[0], 'name': lambda p, x: p.get('exe') or p['cmd'].split()[0], 'used_memory': lambda p, x: x, 'used_gpu_memory': lambda p, x: x, 'gpu_uuid': lambda p, x: card_uuid(sh.world)}
         bad = next((x for x in names if x not in (table or apps)), None)
         if bad:
             io.out('Field "%s" is not a valid field to query.\n\n' % bad[:60])
@@ -94,7 +87,7 @@ def nvidia_smi(sh, args, io):
         return 0
     if '-q' in args or '--query' in args:
         g = sh.world.gpu
-        rows = [('Product Name', g['name']), ('Product Brand', 'NVIDIA RTX'), ('Persistence Mode', 'Enabled'), ('GPU UUID', uuid(sh)), ('Fan Speed', '%d %%' % n['fan']), ('Performance State', n['state']), ('FB Memory Total', '%d MiB' % g['mem']),
+        rows = [('Product Name', g['name']), ('Product Brand', 'NVIDIA RTX'), ('Persistence Mode', 'Enabled'), ('GPU UUID', card_uuid(sh.world)), ('Fan Speed', '%d %%' % n['fan']), ('Performance State', n['state']), ('FB Memory Total', '%d MiB' % g['mem']),
                 ('FB Memory Used', '%d MiB' % n['mem']), ('Gpu Utilization', '%d %%' % n['util']), ('GPU Current Temp', '%d C' % n['temp']), ('Power Draw', '%d.00 W' % n['watt']), ('Current Power Limit', '%d.00 W' % g['watt'])]
         io.out('\n==============NVSMI LOG==============\n\n%-42s: %s\n%-42s: %s\n%-42s: %s\n\n%-42s: 1\nGPU 00000000:00:06.0\n' % ('Timestamp', time.strftime('%a %b %e %H:%M:%S %Y', time.gmtime(sh.now())), 'Driver Version', g['driver'], 'CUDA Version', g['cuda'], 'Attached GPUs')
                + ''.join('    %-38s: %s\n' % r for r in rows) + '\n')
@@ -114,21 +107,3 @@ def loop(sh, seconds):
         if (yield Rest(min(seconds, 60))):
             yield '^C\n'
             return 130
-
-
-def furnish(w):
-    """The files of the driver."""
-    g = w.gpu
-    w.file('/proc/driver/nvidia/version', 'NVRM version: NVIDIA UNIX x86_64 Kernel Module  %s  Sun May 12 19:39:15 UTC 2024\nGCC version:  gcc version 9.4.0 (Ubuntu 9.4.0-1ubuntu1~20.04.2) \n' % g['driver'], size=0, mode=0o444)
-    w.file('/proc/driver/nvidia/gpus/0000:00:06.0/information', 'Model: \t\t %s\nIRQ:   \t\t 38\nGPU UUID: \t %s\nVideo BIOS: \t 94.02.6d.00.04\nBus Type: \t PCIe\nDMA Size: \t 47 bits\nDMA Mask: \t 0x7fffffffffff\nBus Location: \t 0000:00:06.0\nDevice Minor: \t 0\n'
-           % (g['name'], uuid(None, w)), size=0, mode=0o444)
-    from .node import Node
-    for name in ('nvidia0', 'nvidiactl', 'nvidia-modeset', 'nvidia-uvm', 'nvidia-uvm-tools'):
-        w.disk.add('/dev/' + name, Node('c', '', mode=0o666, mtime=w.boot))
-    w.modules += ['nvidia_uvm', 'nvidia_drm', 'nvidia_modeset', 'nvidia', 'drm_kms_helper', 'drm']
-    w.folder('/usr/local/cuda-12.2/bin')
-    w.folder('/usr/local/cuda-12.2/lib64')
-    w.link('/usr/local/cuda', '/usr/local/cuda-12.2')
-    w.file('/usr/local/cuda-12.2/version.json', '{\n   "cuda" : {\n      "name" : "CUDA SDK",\n      "version" : "12.2.20230823"\n   },\n   "nvidia_driver" : {\n      "name" : "NVIDIA Linux Driver",\n      "version" : "535.104.05"\n   }\n}\n')
-    w.sized('/usr/lib/x86_64-linux-gnu/libnvidia-ml.so.' + g['driver'], 2070856)
-    w.link('/usr/lib/x86_64-linux-gnu/libnvidia-ml.so.1', 'libnvidia-ml.so.' + g['driver'])

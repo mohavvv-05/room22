@@ -7,7 +7,7 @@ import re
 from .commands import builtin, number, options, program, quote, which
 from .patterns import matcher, shape
 from .shell import Abort, Back, Leave, LoopJump, Map
-from .sums import Sum, Wrong
+from . import sums
 
 KEYWORDS = set('if then else elif fi for while until do done case esac function select time { } ! [[ ]] in'.split())
 NAME = re.compile(r'[A-Za-z_]\w*')
@@ -129,8 +129,8 @@ def alias(sh, args, io):
 
 def sum_of(sh, text):
     try:
-        return Sum(text, sh).run()
-    except Wrong as e:
+        return sums.Sum(text, sh).run()
+    except sums.Wrong as e:
         raise Abort(str(e)) from None
 
 
@@ -139,8 +139,8 @@ def let(sh, args, io):
     n = 0
     for a in args[1:]:
         try:
-            n = Sum(a, sh).run()
-        except Wrong as e:
+            n = sums.Sum(a, sh).run()
+        except sums.Wrong as e:
             io.err('%s: let: %s\n' % (sh.prefix(), e))
             return 1
     return 0 if n else 1
