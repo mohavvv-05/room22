@@ -112,14 +112,10 @@ def timedatectl(sh, args, io):
 
 def up_text(sh):
     from .greet import owner_is_here
-    s, n = int(sh.now() - sh.boot()), sh.tty + (owner_is_here(sh) is not None)
+    s, n = int(sh.now() - sh.boot()), sh.tty + (owner_is_here(sh) is not None) + len(sh.others())
     days = '%d day%s, ' % (s // 86400, 's' * (s >= 172800)) if s >= 86400 else ''
     clock = '%2d:%02d' % (s % 86400 // 3600, s % 3600 // 60) if s % 86400 >= 3600 else '%d min' % (s % 3600 // 60)
-    return ' %s up %s%s,  %s,  load average: %.2f, %.2f, %.2f' % (time.strftime('%H:%M:%S', time.gmtime(sh.now())), days, clock, '%d user%s' % (n, 's' * (n != 1)), *load(sh.world, sh.now(), rival_gone(sh)))
-
-
-def rival_gone(sh):
-    return bool(sh.world.rival and sh.world.rival not in sh.everyone())
+    return ' %s up %s%s,  %s,  load average: %.2f, %.2f, %.2f' % (time.strftime('%H:%M:%S', time.gmtime(sh.now())), days, clock, '%d user%s' % (n, 's' * (n != 1)), *sh.load())
 
 
 @program('uptime')
@@ -139,17 +135,19 @@ def w(sh, args, io):
     from .greet import owner_is_here
     owner, login = owner_is_here(sh), time.strftime('%H:%M', time.gmtime(sh.chain[0]['t']))
     io.out(up_text(sh) + '\nUSER     TTY      FROM             LOGIN@   IDLE   JCPU   PCPU WHAT\n' + (f'{sh.user:<8} pts/0    {sh.visitor:<16} {login}    0.00s  0.03s  0.00s w\n' if sh.tty else '')
-           + (f'{owner[0]:<8} pts/1    {owner[1]:<16} {time.strftime("%H:%M", time.gmtime(owner[2]))}   {min(59, int(sh.now() - owner[2]))}.00s  0.02s  0.02s -bash\n' if owner else ''))
+           + (f'{owner[0]:<8} pts/1    {owner[1]:<16} {time.strftime("%H:%M", time.gmtime(owner[2]))}   {min(59, int(sh.now() - owner[2]))}.00s  0.02s  0.02s -bash\n' if owner else '')
+           + ''.join(f'{user[:8]:<8} {tty:<8} {far:<16} {time.strftime("%H:%M", time.gmtime(t))}   {int(sh.now()) % 9 + 1}.00s  0.02s  0.01s -bash\n' for user, tty, far, t in sh.others()))
 
 
 @program('who', 'users')
 def who(sh, args, io):
     from .greet import owner_is_here
     owner = owner_is_here(sh)
-    if owner and args[0] == 'who':
-        io.out('%-8s pts/1        %s (%s)\n' % (owner[0], time.strftime('%F %H:%M', time.gmtime(owner[2])), owner[1]))
-    if sh.tty:                      # a single command leaves no line in this list
-        io.out(sh.user + '\n' if args[0] == 'users' else '%-8s pts/0        %s (%s)\n' % (sh.user, time.strftime('%F %H:%M', time.gmtime(sh.chain[0]['t'])), sh.visitor))
+    here = [(sh.user, 'pts/0', sh.visitor, sh.chain[0]['t'])] * sh.tty + ([(owner[0], 'pts/1', owner[1], owner[2])] if owner else []) + sh.others()      # a single command leaves no line
+    if args[0] == 'users':
+        io.out(' '.join(sorted(user for user, *_ in here)) + '\n' if here else '')
+    else:
+        io.out(''.join('%-8s %-12s %s (%s)\n' % (user, tty, time.strftime('%F %H:%M', time.gmtime(t)), far) for user, tty, far, t in here))
 
 
 @program('last', 'lastb')
@@ -305,7 +303,8 @@ def lscpu(sh, args, io):
 @program('lspci')
 def lspci(sh, args, io):
     io.out('00:00.0 Host bridge: Intel Corporation 440FX - 82441FX PMC [Natoma] (rev 02)\n00:01.0 ISA bridge: Intel Corporation 82371SB PIIX3 ISA [Natoma/Triton II]\n00:01.1 IDE interface: Intel Corporation 82371SB PIIX3 IDE [Natoma/Triton II]\n'
-           '00:01.3 Bridge: Intel Corporation 82371AB/EB/MB PIIX4 ACPI (rev 03)\n00:02.0 VGA compatible controller: Cirrus Logic GD 5446\n00:03.0 Ethernet controller: Red Hat, Inc. Virtio network device\n00:04.0 SCSI storage controller: Red Hat, Inc. Virtio block device\n')
+           '00:01.3 Bridge: Intel Corporation 82371AB/EB/MB PIIX4 ACPI (rev 03)\n00:02.0 VGA compatible controller: Cirrus Logic GD 5446\n00:03.0 Ethernet controller: Red Hat, Inc. Virtio network device\n00:04.0 SCSI storage controller: Red Hat, Inc. Virtio block device\n'
+           + ('00:06.0 VGA compatible controller: NVIDIA Corporation %s (rev a1)\n00:06.1 Audio device: NVIDIA Corporation GA102 High Definition Audio Controller (rev a1)\n' % sh.world.gpu['chip'] if sh.world.gpu else ''))
 
 
 @program('lsusb')
@@ -370,7 +369,7 @@ def filesystems(sh):
     w_, k = sh.world, 1024 * 1024
     if w_.box:
         return [('overlay', 'overlay', w_.disk_gb * k, int(w_.disk_gb * k * .44), '/'), ('tmpfs', 'tmpfs', 65536, 0, '/dev'), ('shm', 'tmpfs', 65536, 0, '/dev/shm'), ('/dev/vdb1', 'ext4', w_.disk_gb * k, int(w_.disk_gb * k * .44), '/etc/hosts')]
-    kind, part = 'ext4' if w_.system.family == 'debian' else 'xfs', {'files': .61, 'web': .22, 'db': .47, 'corp': .35, 'build': .44}.get(w_.role, .3)
+    kind, part = 'ext4' if w_.system.family == 'debian' else 'xfs', {'files': .61, 'web': .22, 'db': .47, 'corp': .35, 'build': .44, 'gpu': .71}.get(w_.role, .3)
     first = ('udev' if w_.system.family == 'debian' else 'devtmpfs', 'devtmpfs', w_.mem_kb // 2 - 4096, 0, '/dev')
     rows = [first, ('tmpfs', 'tmpfs', w_.mem_kb // 10, 1688, '/run'), ('/dev/vda1', kind, 80 * k - 1830000, 31 * k, '/'), ('tmpfs', 'tmpfs', w_.mem_kb // 2, 0, '/dev/shm'), ('tmpfs', 'tmpfs', 5120, 0, '/run/lock')]
     rows.append(('/dev/vdb1', kind, int(w_.disk_gb * k * .984), int(w_.disk_gb * k * part), w_.data_folder()))
@@ -586,7 +585,7 @@ def pstree(sh, args, io):
 def top_page(sh, height=40, width=0):
     now, rows = sh.now(), sorted(sh.everyone().values(), key=lambda p: (-p['cpu'], p['pid']))
     info = {k: int(v) / 1024 for k, v in re.findall(r'(\w+):\s+(\d+)', meminfo(sh.world, now))}
-    busy = min(99.0, load(sh.world, now, rival_gone(sh))[0] / sh.world.cores * 100 + sum(p['cpu'] for p in sh.layer.born if p['pid'] not in sh.layer.dead) / sh.world.cores)
+    busy = min(99.0, sh.load()[0] / sh.world.cores * 100)
     c, tip = info['Buffers'] + info['Cached'], sum(p['stat'][:1] == 'R' for p in rows)
     lines = ['top -' + up_text(sh), 'Tasks: %3d total, %3d running, %3d sleeping,   0 stopped,   0 zombie' % (len(rows), tip, len(rows) - tip),
              '%%Cpu(s): %4.1f us,  0.4 sy,  0.0 ni, %4.1f id,  0.1 wa,  0.0 hi,  0.0 si,  0.0 st' % (busy, max(0, 99.5 - busy)),
@@ -724,7 +723,7 @@ def kill(sh, args, io):
                 if (args[0] == 'kill' or only) and ('-9' in args or '-KILL' in args or 'sshd' in p['cmd']):
                     raise HangUp('closed their own shell')
                 continue
-            sh.layer.dead.add(p['pid'])
+            sh.layer.kill(p['pid'])
     return code
 
 
@@ -891,6 +890,8 @@ def reboot(sh, args, io):
     if args[0] == 'shutdown' and '-c' in args or args[0] in ('init', 'telinit') and args[1:] not in (['6'], ['0']):
         return 0
     sh.event('reboot', how=' '.join(args)[:80])
+    if sh.layer.ring:
+        sh.layer.ring.rebooted(sh.layer)
     sh.layer.boot = sh.now() + 21
     sh.layer.dead, sh.layer.born, sh.layer.stopped, sh.layer.again = {sh.world.rival} - {None}, [], set(), {}
     raise HangUp('restarted the machine')

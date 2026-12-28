@@ -1,12 +1,22 @@
 # Room 22
 
-An SSH honeypot: a fake company with five servers. It lets attackers in, records what they do, and explains it in plain words.
+An SSH and Telnet honeypot: a fake company with six servers. It lets attackers in, records what they do, and explains it in plain words. They all share the same servers, so they also meet each other.
 
 ![The fake company: attackers enter a file server on port 22. Fake keys lead them on to a build server, a database, a web server and a company server.](docs/company.svg)
 
 SSH uses port 22. In [my portfolio](https://portfolio.mohamedbrhir.com/) every skill has a room, so this one is Room 22: the room only attackers enter.
 
-**Status:** version 2.0. Room 22 has been open to the internet since 28 December 2026. The first real visitor came 12 seconds later.
+**Status:** version 3.0. Room 22 has been open to the internet since 28 December 2026. The first real visitor came 12 seconds later.
+
+## The ring: attackers against attackers
+
+On a real hacked server, attackers fight. One brings a coin miner, the next one deletes it and starts another. In Room 22 they can do that too, and we watch.
+
+- **What one leaves, the next one finds:** the program, the key, the extra user, the planned task.
+- **They can throw each other out.** `kill`, `rm`, `crontab -r`, a new password: all of it works on what others left. A killed program comes back by itself when its owner planned that.
+- **The server has an owner.** It belongs to whoever still has something there. `room22 ring` shows who holds it and who threw out whom.
+- **The score is honest.** A win counts only when somebody really removed something of another attacker. The same gang with a new address does not count.
+- **Nobody can hurt anybody with it.** Others never see a file, a key or a text that an attacker brought. They see a harmless copy that Room 22 made itself: the same name (cleaned), the same size, other content.
 
 ## Built for programs and for people
 
@@ -14,13 +24,15 @@ Most attackers are programs: they try server after server and leave in seconds. 
 
 - **The answers of a real Linux.** Almost 500 lines were typed in a real Linux first. Room 22 has to give the same answer, letter by letter, mistakes included.
 - **A real keyboard.** Arrows, Tab, Ctrl+R, `history`, `!!`. The programs that fill the screen work too: `nano`, `vi`, `top`, `less`, `man`, `mysql`, `python3`.
-- **Five machines that fit together.** Each one has its own Linux version, kernel, packages, users, services, logs and network. What one machine says about another is true.
+- **Their own tools seem to work.** Room 22 looks inside the archive they upload, runs the scripts in its own fake shell, and lets the programs *look* alive: they show up in `ps` and `top`, use the processor, print their usual lines. The program file itself never runs.
+- **A graphics card.** `nvidia-smi` was one of the first things real attackers asked for. One machine has a card now, and it gets hot when somebody mines on it.
+- **Six machines that fit together.** Each one has its own Linux version, kernel, packages, users, services, logs and network. What one machine says about another is true.
 - **A way through the company.** Keys and passwords in one place open the next one. We see the whole route.
 - **Time passes.** The load moves, the logs grow, a killed program stays dead, and `reboot` really disconnects you.
 - **Somebody else is there.** When a person stays long, an administrator logs in and asks who they are.
 - **It knows who is typing.** From the rhythm of the keys, Room 22 decides if a visitor is a person or a program.
 
-## The five machines
+## The six machines
 
 | Machine | System | What is there |
 |---|---|---|
@@ -29,8 +41,9 @@ Most attackers are programs: they try server after server and leave in seconds. 
 | Database | Debian 11 | MariaDB with trucks, shipments and invoices, nightly dumps |
 | Company server | Rocky Linux 8 | user directory, mail, intranet, SELinux |
 | Build server | Ubuntu 22.04 | Docker with containers you can enter, pipelines, Ansible, cloud keys |
+| Gate cameras | Ubuntu 20.04 | an NVIDIA RTX A5000 that reads number plates, models, training data |
 
-A random seed decides the names, addresses, passwords and hardware, so no two companies are the same. You can also put the web server or the database at the entrance (`front` in `room22.toml`).
+A random seed decides the names, addresses, passwords and hardware, so no two companies are the same. You can also put the web server, the database or the machine with the graphics card at the entrance (`front` in `room22.toml`).
 
 ## What it records
 
@@ -43,6 +56,9 @@ A random seed decides the names, addresses, passwords and hardware, so no two co
 | Download attempt | the full address and the file name |
 | Looking around | what they wanted to know: system, users, network, processes, protection |
 | Moving on | from which machine to which, and with what |
+| Their tools | what kind (miner, scanner, bot), and the pool, wallet, chat and links written inside |
+| Tunnels | where they wanted to go through us: the website, or how many mails to how many people |
+| Fights | who removed what of whom, and who holds the server |
 | Goodbye | how long it took, and why it ended |
 
 ![A recorded test visit: the commands on the left, what each one means on the right. The person follows a key to the build server, enters a container and opens the database.](docs/replay.svg)
@@ -52,6 +68,22 @@ A random seed decides the names, addresses, passwords and hardware, so no two co
 **Uploads are never started.** Normally Room 22 keeps only the hashes. With `keep_samples = true` the files stay too: packed, scrambled, without the right to run, and with a limit per file, per day and in total.
 
 Each command also gets a plain sentence and its MITRE ATT&CK technique. Attackers with the same habits become a family. Rules only, no AI.
+
+## Work with it
+
+| Command | What it does |
+|---|---|
+| `room22 live` | shows what happens at this moment, with explanations |
+| `room22 ring` | who holds the server, and the last fights |
+| `room22 visits`, `replay`, `timeline`, `families`, `report` | look at what was recorded |
+| `room22 cowrie 7` | the last 7 days in the JSON format of Cowrie, so tools made for Cowrie can read them |
+| `room22 abuse 1` | a list of attackers for AbuseIPDB. It is only printed: you decide if you send it |
+
+**A bell for your phone.** `room22-bell` can send one short message when a person comes in. It is off until you give it an address. It is the only part with a way to the internet, so it knows only a time and a visit number.
+
+**Telnet.** The second door is off until you open it. Behind it are the same machines and the same ring.
+
+**Tunnels.** Many attackers only want to go through a server, to send spam or to attack somebody else. Room 22 says yes, answers like a website or a mail server, and sends nothing anywhere.
 
 ## Try it
 
@@ -95,7 +127,7 @@ But every program can have a hole, so Room 22 is built as if somebody will find 
 ```
 attacker ──> systemd ──> front door ──────> pipe ──> storage
              opens       no network                  never talks
-             port 22     no files                    to a visitor
+             the doors   no files                    to a visitor
                          no programs                 checks every line
 ```
 
@@ -107,7 +139,7 @@ attacker ──> systemd ──> front door ──────> pipe ──> sto
 `tests/probe.py` plays an attacker who already controls the program. It tries 67 ways out of the two rooms, and all of them are closed. While I built version 1 it found three real holes: the front door could be reset and used to call out, TCP Fast Open could do the same, and the program could talk to D-Bus.
 
 ```bash
-tests/run.sh       # 36 tests, two to three minutes
+tests/run.sh       # 56 tests, about four minutes
 tests/escape.sh    # the ways out, needs sudo and systemd
 ```
 
@@ -115,26 +147,27 @@ Do not open it to the internet without the locked rooms, and only on a server yo
 
 ## How far does it go?
 
-I will not claim that nobody can tell. One thing is always different from a real server, on purpose: a program that a visitor brings never really runs. Room 22 answers with an error that a real server could give, or acts as if the program had started. An expert with enough time can use that. By then, everything they did is already written down.
+I will not claim that nobody can tell. One thing is always different from a real server, on purpose: a program that a visitor brings never really runs. It must not: a real scanner would attack other people from your address. Room 22 only acts as if it runs, and an expert with enough time can notice that. By then, everything they did is already written down.
 
 ## What I built, what I used
 
 | Built for this project | Used |
 |---|---|
-| The five machines: disks, logs, processes, network, database, containers | [AsyncSSH](https://github.com/ronf/asyncssh) for the SSH protocol and encryption (EPL-2.0 or GPL-2.0+) |
+| The six machines: disks, logs, processes, network, database, containers | [AsyncSSH](https://github.com/ronf/asyncssh) for the SSH protocol and encryption (EPL-2.0 or GPL-2.0+) |
 | The shell, the commands, the keyboard and the screen programs | [MITRE ATT&CK](https://attack.mitre.org/) names and numbers |
-| `sftp` and `scp` | systemd and Landlock |
+| Telnet, `sftp` and `scp` | systemd and Landlock |
+| The ring, and the tools that seem to run | [DB-IP](https://db-ip.com) for the countries on my website, not in this repository |
 | Recorder, storage, replay, explanations, families | [asciicast v2](https://docs.asciinema.org/manual/asciicast/v2/), an open format for recordings |
 | The locked rooms and the escape tests | Claude Code, as a coding assistant |
 
-The idea of an SSH honeypot is not new: [Cowrie](https://github.com/cowrie/cowrie) is the reference. No Cowrie code is used here.
+The idea of an SSH honeypot is not new: [Cowrie](https://github.com/cowrie/cowrie) is the reference. No Cowrie code is used here. Cowrie still does three things that Room 22 leaves out: it downloads the files attackers ask for, it can pass them on to a real virtual machine, and it sends events directly to many databases and services.
 
 [How it works](docs/how-it-works.md) explains each file and answers the usual questions.
 
 ## Next
 
 1. Run it next to Cowrie for two weeks and publish the numbers.
-2. Learn from the first person who walks through the whole company.
+2. Learn from the first real fight, and from the first person who walks through the whole company.
 
 ## Licence
 

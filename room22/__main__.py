@@ -7,6 +7,10 @@
   visits     the last visits                 people     only visits by a person
   replay ID  watch a visit again             timeline ID  what happened, in plain words
   families   attackers with the same habits  report     numbers of the last 7 days
+  live [ID]  watch who is here now, as they type
+  ring       who holds the server, what is left on it, and the last fights
+  cowrie [DAYS]  the events in the format of Cowrie, for other programs
+  abuse [DAYS]   a list for AbuseIPDB. It only prints it, nothing is sent.
   uploads    files that attackers brought    company    who can go where in your fake company
   sample SHA FILE  unpack a kept file. It is real malware: do this on a throw-away machine.
 """
@@ -18,7 +22,8 @@ import random
 import sys
 import time
 
-SHOW = ('visits', 'people', 'replay', 'timeline', 'families', 'report', 'uploads', 'company', 'sample')
+SHOW = ('visits', 'people', 'replay', 'timeline', 'families', 'report', 'uploads', 'company', 'sample', 'live', 'ring')
+GIVE = ('cowrie', 'abuse')
 
 
 def init(folder, again=False):
@@ -51,7 +56,7 @@ def settings(folder):
 
 def main():
     p = argparse.ArgumentParser(prog='room22', description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('what', choices=('init', 'serve', 'store') + SHOW, metavar='WHAT')
+    p.add_argument('what', choices=('init', 'serve', 'store') + SHOW + GIVE, metavar='WHAT')
     p.add_argument('id', nargs='?')
     p.add_argument('file', nargs='?')
     p.add_argument('--data', default=os.environ.get('STATE_DIRECTORY') or 'data')
@@ -64,9 +69,10 @@ def main():
         from .vault import run
         if a.id == 'init':                                   # before the first start: make the company
             init(a.data, again=True)
-            path = os.path.join(a.data, 'room22.toml')
-            if not os.path.exists(path):                     # systemd wants every file it hands over to exist
-                open(path, 'x', encoding='utf-8').close()
+            for name in ('room22.toml', 'ring.json', 'rings.json', 'bell.toml'):
+                path = os.path.join(a.data, name)
+                if not os.path.exists(path):                 # systemd wants every file it hands over to exist
+                    open(path, 'x', encoding='utf-8').close()
             return None
         return run(a.data, settings(a.data), 3 if os.environ.get('LISTEN_FDS') else 0)
     if a.what == 'serve':
@@ -82,6 +88,9 @@ def main():
         if not inside:
             print('Room 22 is open on %s port %s. Press Ctrl+C to close it.' % (extra.get('listen', '127.0.0.1'), extra.get('port', 2222)))
         return asyncio.run(serve(a.data, extra, locked=inside))
+    if a.what in GIVE:
+        from . import export
+        return getattr(export, a.what)(a.data, a.id)
     from . import story
     getattr(story, a.what)(a.data, a.id, a.file if a.what == 'sample' else a.speed)
 

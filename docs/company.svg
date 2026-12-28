@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 500" role="img" aria-labelledby="t d">
 <title id="t">The fake company behind the door</title>
-<desc id="d">An attacker enters the file server on port 22. A key found there opens the build server and the database. A key on the build server opens the web server and the company server. A key on the web server leads back to the file server.</desc>
+<desc id="d">An attacker enters the file server on port 22. A key found there opens the build server and the database. A key on the build server opens the web server, the company server and the machine with the graphics card. A key on the web server leads back to the file server.</desc>
 <style>.n{font:600 16px system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans",sans-serif;fill:#f2f5f8}.o{font:13.5px system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans",sans-serif;fill:#6fb7c9}.w{font:13.5px system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans",sans-serif;fill:#a9bacb}.u{fill:#1a2430;stroke:#2f4053}.c{fill:none;stroke:#e9c46a;stroke-width:2.5;stroke-linecap:round;stroke-linejoin:round}.p{fill:#e9c46a}.l{fill:#58c08a}</style>
 <rect width="900" height="500" rx="14" fill="#10161e"/>
 <g class="c">
@@ -8,11 +8,11 @@
 <path d="M352 214H376V128H398"/>
 <path d="M352 286H376V372H398"/>
 <path d="M602 104H648"/>
-<path d="M602 152H624V262H648"/>
+<path d="M602 152H624V262H648"/><path d="M624 262V412H648"/>
 <path d="M752 56V32H250V194"/>
 </g>
 <g class="p">
-<path d="M150 250l-11-6v12zM400 128l-11-6v12zM400 372l-11-6v12zM650 104l-11-6v12zM650 262l-11-6v12zM250 196l-6-11h12z"/>
+<path d="M150 250l-11-6v12zM400 128l-11-6v12zM400 372l-11-6v12zM650 104l-11-6v12zM650 262l-11-6v12zM650 412l-11-6v12zM250 196l-6-11h12z"/>
 </g>
 <rect x="24" y="226" width="64" height="48" rx="6" fill="#e9c46a"/>
 <text x="56" y="258" text-anchor="middle" fill="#10161e" style="font:700 24px ui-monospace,Menlo,Consolas,monospace">22</text>
@@ -27,8 +27,8 @@
 <rect class="u" x="650" y="58" width="226" height="108" rx="8"/><circle class="l" cx="858" cy="76" r="4"/>
 <text class="n" x="666" y="86">Web server</text><text class="o" x="666" y="108">Ubuntu 20.04</text><text class="w" x="666" y="130">nginx, PHP, WordPress,</text><text class="w" x="666" y="149">a customer portal</text>
 <rect class="u" x="650" y="208" width="226" height="108" rx="8"/><circle class="l" cx="858" cy="226" r="4"/>
-<text class="n" x="666" y="236">Company server</text><text class="o" x="666" y="258">Rocky Linux 8</text><text class="w" x="666" y="280">shared folders, mail,</text><text class="w" x="666" y="299">user directory</text>
+<text class="n" x="666" y="236">Company server</text><text class="o" x="666" y="258">Rocky Linux 8</text><text class="w" x="666" y="280">shared folders, mail,</text><text class="w" x="666" y="299">user directory</text><rect class="u" x="650" y="358" width="226" height="108" rx="8"/><circle class="l" cx="858" cy="376" r="4"/><text class="n" x="666" y="386">Gate cameras</text><text class="o" x="666" y="408">Ubuntu 20.04</text><text class="w" x="666" y="430">an NVIDIA graphics card</text><text class="w" x="666" y="449">that reads number plates</text>
 </g>
-<path class="c" d="M24 464H56"/><path class="p" d="M60 464l-11-6v12z"/>
-<text class="w" x="72" y="469">A fake SSH key left on one machine opens the next one. Every step is recorded.</text>
+<path class="c" d="M24 484H56"/><path class="p" d="M60 484l-11-6v12z"/>
+<text class="w" x="72" y="489">A fake SSH key on one machine opens the next one. Every step is recorded.</text>
 </svg>

@@ -17,10 +17,12 @@ import re
 import signal
 import time
 
+from .living import load
 from .manners import answer
 from .node import DiskError, Node
 from .parse import DECLARE, Incomplete, Parser, ShellSyntax
 from .patterns import escape, shape
+from .tools import sort_of, start
 
 MAX_STEPS = 4000             # commands and loop turns in one line
 MAX_LOOPS = 200              # turns of one while loop
@@ -28,8 +30,13 @@ MAX_OUTPUT = 256 * 1024      # characters one line may print
 MAX_TEXT = 64 * 1024         # characters in one variable or pipe
 MAX_FIELDS = 2000            # words after $x and * are replaced
 MAX_TIME = 0.6               # seconds of processor time one line may use
+AWAY, AWAY_STEPS = 45, 600    # seconds and steps we follow something in the background
 MAX_WAIT = 12                # seconds one line may make a program wait (sleep, wget)
 BURST, REFILL = 9.0, .05     # processor time one visitor may use, and how fast it comes back
+
+
+class Stays(Exception):
+    """A program in the background goes on for ever, like a watchdog. The text is its name."""
 
 
 class SessionOver(Exception):
@@ -261,8 +268,12 @@ class Shell:
         return lay.servants[1]
 
     def visitors(self):
-        """What the visitor runs right now: their shell, its commands, their programs."""
-        rows = [p for p in self.layer.born if p['pid'] not in self.layer.dead] + self.chain
+        """What visitors run right now: their shell, its commands, their programs,
+        and what the other attackers left running (ring.py)."""
+        now = time.time()
+        rows = [p for p in self.layer.born if p['pid'] not in self.layer.dead and p.get('down', 0) <= now] + self.chain
+        if self.layer.ring:
+            rows += self.layer.ring.rows(self.layer) + self.layer.ring.shells(self.layer)
         for i, text in enumerate(self.pipe_texts):
             if text and i != self.at:
                 rows.append(self.row(self.current + 1 + i, text))
@@ -274,7 +285,21 @@ class Shell:
         """All processes this visitor would see, as {pid: row}."""
         rows = [*self.servants().values(), *self.visitors()]
         rows.sort(key=lambda p: p['pid'])
+        most, heavy = 100.0 * self.world.cores - 4, sum(p['cpu'] for p in rows if p['cpu'] > 60)
+        if heavy > most:                     # two miners have to share the processors
+            rows = [{**p, 'cpu': round(p['cpu'] * most / heavy, 1)} if p['cpu'] > 60 else p for p in rows]
         return {p['pid']: p for p in rows}
+
+    def load(self):
+        """The three numbers of "uptime". Every miner makes them go up."""
+        rival = self.world.rival
+        more = sum(min(p['cpu'], 100.0 * self.world.cores) for p in self.visitors()) / 100
+        a, b, c = load(self.world, self.now(), bool(rival and rival not in self.servants()))
+        return a + more, b + more * .96, c + more * .9
+
+    def others(self):
+        """[(user, terminal, address, since)] of other attackers who are here now."""
+        return [(s.home.user, tty, far, s.began) for tty, far, s in self.layer.ring.others(self.layer) if s.tty] if self.layer.ring else []
 
     doing, at = 'bash', 0
 
@@ -392,6 +417,8 @@ class Shell:
     def step(self, size=1):
         """One more command or loop turn. A file in a long list counts less."""
         self.steps += size
+        if self.lonely and self.steps > self.lonely[1]:
+            raise self.stays()
         if self.steps > MAX_STEPS:
             raise SessionOver('too many steps')
 
@@ -433,12 +460,22 @@ class Shell:
         if self.tty and self.level == 0:
             io.err('[1] %d\n' % pid)
         self.vars['!'], self.apart = str(pid), pid
+        above, self.lonely = self.lonely, (self.delay + AWAY, self.steps + AWAY_STEPS)
         try:
             self.inside(item, io)
+        except Stays as e:
+            if above:                        # something in the background of something in the background
+                self.lonely = None
+            if len(self.layer.born) < 30:
+                self.layer.born.append(dict(user=self.user, pid=pid, ppid=1, cpu=0.0, mem=0.0, vsz=7240, rss=3480, tty='pts/0' if self.tty else '?', stat='S', cmd=str(e), exe='/usr/bin/bash', t=time.time(), unit='ssh.service'))
         finally:
-            self.delay, self.apart, self.status = wait, None, 0
+            self.delay, self.apart, self.status, self.lonely = wait, None, 0, above
 
-    apart = None
+    apart = lonely = None
+
+    def stays(self):
+        name = self.name if self.name not in ('-bash', 'bash', 'sh') else ''
+        return Stays(('/bin/bash ' + name).strip()[:200])
 
     def do_pipe(self, node, io):
         nodes, negate, top = node[1], node[2], node is self.front
@@ -807,7 +844,7 @@ class Shell:
         except DiskError as e:
             io.err('%s: %s\n' % (args[0], e))
             return 1
-        except (SessionOver, Leave, HangUp, LoopJump, Back, Abort, ShellSyntax, Incomplete, RecursionError, MemoryError):
+        except (SessionOver, Stays, Leave, HangUp, LoopJump, Back, Abort, ShellSyntax, Incomplete, RecursionError, MemoryError):
             raise
         except Exception as e:               # our own mistake: look like a crash, stay up
             if self.strict:
@@ -827,9 +864,7 @@ class Shell:
             if why:
                 io.err(why)
                 return 126 if 'format' in why else 1
-            self.give_birth(path, args)
-            self.delay += .3
-            return 0
+            return start(self, path, args, io)
         if '\0' in text[:200]:
             io.err('%s: %s: cannot execute binary file: Exec format error\n' % (self.prefix(), args[0]))
             return 126
@@ -838,14 +873,16 @@ class Shell:
             return self.call([re.search(r'python3?|perl', first)[0].replace('python', 'python3').replace('33', '3'), path] + args[1:], io)
         return self.script(text, args, io)
 
-    def give_birth(self, path, args):
+    def give_birth(self, path, args, kind=None):
         """The program they started shows up in "ps", as they expect."""
+        kind = kind or sort_of(self, path, args)
         if len(self.layer.born) >= 30:
             self.layer.born.pop(0)
-        busy = bool(re.search(r'xmr|mine|kdev|kinsing|pool|stratum|cpu', ' '.join(args), re.I))
-        rss = 262144 + len(path) * 911 if busy else 2100 + len(path) * 37
-        self.layer.born.append(dict(user=self.user, pid=self.apart or self.tick(), ppid=1, cpu=round(97.0 * self.world.cores - 3.1, 1) if busy else 0.3, mem=round(rss * 100 / self.world.mem_kb, 1), vsz=rss * 3, rss=rss,
+        busy = kind == 'miner'
+        rss = 262144 + len(path) * 911 if busy or kind == 'card' else 2100 + len(path) * 37
+        self.layer.born.append(dict(gpu=self.world.gpu['mem'] // 3 + len(path) * 7 if kind == 'card' else 0, user=self.user, pid=self.apart or self.tick(), ppid=1, cpu=round(97.0 * self.world.cores - 3.1, 1) if busy else 38.4 if kind == 'card' else 0.3, mem=round(rss * 100 / self.world.mem_kb, 1), vsz=rss * 3, rss=rss,
                                     tty='pts/0' if self.tty else '?', stat='Sl' if busy else 'S', cmd=' '.join(args)[:300], exe=path, t=self.now(), unit='ssh.service'))
+        return self.layer.born[-1]
 
     def script(self, text, args, io):
         self.level += 1

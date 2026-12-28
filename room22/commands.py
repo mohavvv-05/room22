@@ -484,7 +484,10 @@ def sleep(sh, args, io):
     if not m or not m[1]:
         io.err(('sleep: missing operand\n' if len(args) < 2 else 'sleep: invalid time interval ‘%s’\n' % args[1][:40]) + "Try 'sleep --help' for more information.\n")
         return 1
-    sh.delay += min(float(m[1]) * {'m': 60, 'h': 3600, 'd': 86400}.get(m[2], 1) / (1 if args[0] == 'sleep' else 1e6), 3600)
+    long = float(m[1]) * {'m': 60, 'h': 3600, 'd': 86400}.get(m[2], 1) / (1 if args[0] == 'sleep' else 1e6)
+    if sh.lonely and sh.delay + long > sh.lonely[0]:
+        raise sh.stays()
+    sh.delay += min(long, 3600)
 
 
 # ========================= users and passwords ============================
@@ -761,4 +764,4 @@ def busybox(sh, args, io):
 
 
 from .living import hash_text                                # noqa: E402
-from . import archives, awk, containers, database, files, languages, network, own, packages, sums, system, texts   # noqa: E402,F401  (they add their commands)
+from . import archives, awk, containers, database, files, gpu, languages, network, own, packages, sums, system, texts   # noqa: E402,F401  (they add their commands)

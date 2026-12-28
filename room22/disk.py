@@ -4,7 +4,8 @@ There is no real file behind it. Files are Python objects in memory, so a
 path like ../../etc/shadow can only ever reach a file that we invented.
 
 One Disk is shared by everybody and never changes. Each visitor writes on
-their own Layer, a thin sheet on top of the shared disk.
+their own Layer, a thin sheet on top of the shared disk. Between the two is
+the ring (ring.py): the traces that other visitors left.
 """
 import posixpath
 import time
@@ -46,8 +47,10 @@ class Purse:
 class Layer:
     """What one visitor sees on one machine: the shared disk plus their own changes."""
 
-    def __init__(self, disk, purse=None):
+    def __init__(self, disk, purse=None, ring=None, guest=None, role=None):
         self.disk, self.purse = disk, purse or Purse()
+        self.ring, self.guest, self.role = ring, guest, role     # what others left here
+        self.users, self.mem_kb = {}, 1 << 24
         self.mine = {}                   # path -> Node, or None when deleted
         self.added = {}                  # folder -> the names they touched in it
         self.dead = set()                # processes they killed
@@ -59,18 +62,42 @@ class Layer:
         self.logins, self.sudo = [], []  # lines for auth.log
         self.owner = None                # the administrator, when they are here too
         self.last = {}                   # user -> (time, address) of the last login
-        self.pids = 0
+        self.own_pids = 0
         self.boot = None                 # when they restarted the machine
         self.servants = None, {}         # the system's processes, kept until something changes
         self.shell = None                # who is looking now: /proc shows their processes
 
+    @property
+    def pids(self):
+        """The last process number. On a shared server everybody counts on."""
+        return self.ring.pids.get(self.role, 0) if self.ring else self.own_pids
+
+    @pids.setter
+    def pids(self, n):
+        if self.ring:
+            self.ring.pids[self.role] = n
+        else:
+            self.own_pids = n
+
+    def kill(self, pid):
+        if not (self.ring and self.ring.killed(self, pid)):
+            self.dead.add(pid)
+
     # --- looking ---------------------------------------------------------
     def raw(self, path):
+        if self.ring and path in self.ring.view(self.role).lines:
+            return self.ring.mixed(self, path, self.alone(path))
+        return self.alone(path)
+
+    def alone(self, path):
+        """Without the lines of the others in it."""
         if path in self.mine:
             return self.mine[path]
         node = self.disk.nodes.get(path)
         if node is None and self.shell and path.startswith('/proc/'):
             return process_file(self.shell, path)
+        if node is None and self.ring:
+            return self.ring.view(self.role).nodes.get(path)
         if node is not None and node.tag == 'live':
             node.mtime = node.data.last() if hasattr(node.data, 'last') else int(time.time())
         return node
@@ -103,6 +130,8 @@ class Layer:
     def list(self, path):
         names = {n for n in self.disk.names.get(path, ()) if self.mine.get(join(path, n), 1) is not None}
         names.update(n for n in self.added.get(path, ()) if self.mine.get(join(path, n)) is not None)
+        if self.ring:
+            names.update(n for n in self.ring.view(self.role).names.get(path, ()) if self.mine.get(join(path, n), 1) is not None)
         if self.shell and path.startswith('/proc'):
             names.update(process_names(self.shell, path))
         return sorted(names)
@@ -110,7 +139,7 @@ class Layer:
     def folders(self, path):
         """How many folders are in this one. "ls -l" shows it as the number of links."""
         count = lambda get: sum((get(join(path, n)) or NOTHING).kind == 'd' for n in self.list(path)[:60])
-        if path in self.added:
+        if path in self.added or self.ring and path in self.ring.view(self.role).names:
             return count(self.raw)
         if path not in self.disk.inside:
             self.disk.inside[path] = count(self.disk.nodes.get)
@@ -135,12 +164,30 @@ class Layer:
             raise DiskError('No such file or directory')
         if parent.kind != 'd':
             raise DiskError('Not a directory')
+        if self.ring:
+            self.take(path, node)
         size = len(node.data) if isinstance(node.data, str) else 0
         self._room(size)
         self.purse.bytes += size
         if self.shell and self.raw(path) is None:
             self._now(posixpath.dirname(path), parent)
         self._set(path, node)
+
+    def take(self, path, node=None):
+        """They write over something, or remove it. Did it belong to another visitor?"""
+        view = self.ring.view(self.role)
+        others = {self.ring.line(t): t for t in view.lines.get(path, ()) if not self.ring.is_mine(t, self)}
+        if others:
+            lines = node.data.splitlines(True) if node is not None and isinstance(node.data, str) else []
+            there = {l.rstrip('\n') for l in lines}
+            if there & set(others):                          # our lines stay ours: only theirs are kept in their layer
+                node.data = ''.join(l for l in lines if l.rstrip('\n') not in others)
+            for line, t in others.items():
+                if line not in there:
+                    self.ring.throw(t, self.guest)
+        t = view.files.get(path)
+        if t is not None and not self.ring.is_mine(t, self):
+            self.ring.throw(t, self.guest)
 
     def _now(self, folder, node):
         """Something in this folder came or went: its time changes."""
@@ -173,6 +220,8 @@ class Layer:
             raise DiskError('Operation not permitted')
         for name in self.list(path):
             self.remove(join(path, name))
+        if self.ring:
+            self.take(path)
         parent = posixpath.dirname(path)
         if self.shell and self.raw(parent) is not None and not path.startswith('/proc/'):
             self._now(parent, self.raw(parent))
@@ -188,8 +237,10 @@ class Layer:
 class Guest:
     """One visitor: an address, and what it did on each machine."""
 
-    def __init__(self, company, ip):
-        self.co, self.ip = company, ip
+    def __init__(self, company, ip, ring=None):
+        self.co, self.ip, self.ring = company, ip, ring
+        self.visit, self.took = '', []   # the visit of this moment, and what it took from others
+        self.note = lambda kind, /, **data: None
         self.layers, self.purse, self.touched = {}, Purse(), time.time()
         self.hosts = set()               # machines whose key they accepted
         self.person = None               # True when a person types, False for a program
@@ -199,7 +250,8 @@ class Guest:
         self.touched = time.time()
         name = world.role if not world.box else world.box['name']
         if name not in self.layers:
-            self.layers[name] = Layer(world.disk, self.purse)
+            layer = self.layers[name] = Layer(world.disk, self.purse, self.ring if not world.box else None, self, world.role)
+            layer.users, layer.mem_kb = world.users, world.mem_kb
         return self.layers[name]
 
 

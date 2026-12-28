@@ -5,7 +5,9 @@
 ```
 attacker ──> systemd ──> door.py ──> room.py ──> shell.py ──> commands.py, apps.py, ...
                                         │            │
-                                        │         company.py ──> five machines
+                                        │         company.py ──> six machines
+                                        │            │
+                                        │         ring.py: what other attackers left
                                         │
                                     record.py ──> pipe ──> vault.py ──> disk
                                                                          │
@@ -18,7 +20,8 @@ attacker ──> systemd ──> door.py ──> room.py ──> shell.py ──
 |---|---|
 | `company.py` | Decides who works there, which machines exist and which key opens what. |
 | `systems.py` | The facts of each Linux: kernel, versions, paths, SSH version. |
-| `machines.py` | What makes each of the five machines special. |
+| `machines.py` | What makes each of the six machines special. |
+| `gpu.py` | The graphics card: `nvidia-smi`, and how hot it is. |
 | `world.py`, `furniture.py`, `library.py` | Everything a normal Linux has: users, groups, `/etc`, `/var`, `/dev`, and the settings files people open. |
 | `node.py`, `disk.py` | A disk in memory. Each visitor writes on their own layer. |
 | `living.py` | What moves: load, memory, processes, logs. |
@@ -38,25 +41,38 @@ attacker ──> systemd ──> door.py ──> room.py ──> shell.py ──
 | `keyboard.py` | Arrows, Tab, history and Ctrl+R. Also measures the rhythm of the keys. |
 | `apps.py` | Programs that fill the screen: `nano`, `vi`, `top`, `less`. |
 | `greet.py` | What a machine says after the login. |
+| `kits.py` | Looks inside an archive somebody uploaded, in memory, with limits. |
+| `tools.py` | Acts as if the programs they brought were running. |
 
 **The room around it**
 
 | File | Its job in one sentence |
 |---|---|
 | `door.py` | The SSH server: who gets in, and what is refused. |
+| `telnet.py` | The second door. Makes a Telnet visit look like an SSH visit, so everything behind it is the same. |
+| `tunnel.py` | The other end of every tunnel: a website and a mail server that do not exist. |
+| `ring.py` | What attackers leave for each other, who removed what, and who holds the server. |
 | `room.py` | One visit from the first key to the last. |
 | `transfer.py` | `sftp` and `scp`, on the fake disk. |
 | `lock.py` | The program locks itself in. |
 | `record.py`, `vault.py` | One writes lines into the pipe, the other checks and stores them. |
 | `explain.py`, `families.py`, `story.py` | Explain, group and show the visits. |
+| `export.py` | Gives the events to other programs: Cowrie format, and a list for AbuseIPDB. |
+| `bell.py` | A separate small program that can ring your phone. |
 
 ## Questions and answers
 
 **What happens when an attacker types `rm -rf /`?**
-Nothing real. `rm` is a Python function here. It marks files as deleted on that visitor's layer. Other visitors still see them.
+Nothing real. `rm` is a Python function here. It marks files as deleted on that visitor's layer. Other visitors still see them. There is one exception: what another *attacker* left can be deleted for everybody. That is the ring.
+
+**Can one attacker use the ring to harm another one?**
+No. A real file, key or text never goes from one visitor to the next. The next one sees a copy that Room 22 made: the same name with only simple letters, the same size, the same type, but other content. An SSH key from the ring opens nothing, and nobody sees the real address of somebody else.
+
+**Can somebody fill the ring?**
+There is a limit for each address and one for all together. The oldest things go first, and everything is gone after ten days.
 
 **How do you know nothing real is touched?**
-Python can report every file, program and connection a script uses. `tests/test_safety.py` turns that on, runs hundreds of lines on all five machines, and the list must stay empty.
+Python can report every file, program and connection a script uses. `tests/test_safety.py` turns that on, runs hundreds of lines on all of the machines, and the list must stay empty.
 
 **How do you know the commands answer like a real Linux?**
 `tests/linux.json` holds almost 500 lines with the answers of a real Linux, errors included. `tests/test_like_linux.py` types the same lines in Room 22 and compares every letter.
@@ -70,7 +86,7 @@ The program that talks to attackers is the one that can be attacked. So it must 
 **How can it accept visitors with no network?**
 systemd opens the port and gives the open door to the program. This is called socket activation. The program can only answer people who come in.
 
-**How do five machines fit in 60 MB?**
+**How do six machines fit in 60 MB?**
 A fake disk is only a list: name, size, owner, date. The text inside a file is written at the moment somebody reads it, and a 4 GB backup is just a number until then. All visitors look at the same list. Each visitor only adds a thin layer with their own changes.
 
 **How do you see if a person or a program is typing?**
@@ -83,7 +99,10 @@ Every password in the fake files is made for one visitor. If it comes back from 
 It stays in memory, so they can look at it, copy it and download it again. The storage writes down its size, type and hashes. The file itself is only kept if the owner of Room 22 asks for it, and then it is packed and scrambled, so nobody can start it by accident.
 
 **What if they start their program?**
-It cannot run. Room 22 looks at the first bytes, as Linux does, and answers with an error a real server could give, or acts as if it had started.
+It never runs, but it looks as if it does. Room 22 looks at the name, the first bytes and the options and decides what it is: a miner, a scanner, a bot. Then it appears in `ps` and `top`, uses the processor or the graphics card, and prints what such a program prints. A scanner "finds" the other machines of the fake company.
+
+**Why not let it really run, in a strong cage?**
+The cage would protect this server, but not the rest of the world. These programs attack other people, and it would look as if I did it. So their scripts work in the fake shell, and their programs only pretend.
 
 **What was the hardest bug?**
 The line `for x in (` made the reader loop for ever and fill the memory. One short line could stop everything. Random testing found it. Now the reader has a time limit too.
@@ -92,4 +111,4 @@ The line `for x in (` made the reader loop for ever and fill the memory. One sho
 The program replaces what changes every time: addresses, links, keys, numbers. Then it compares the words that are left, and their order. If at least 60% is the same, it is one family.
 
 **Why not use Cowrie?**
-Cowrie knows more. I wanted to understand how a honeypot works by building one, and then compare the two with real numbers.
+Cowrie is older and used everywhere. I wanted to understand how a honeypot works by building one, and then compare the two with real numbers.

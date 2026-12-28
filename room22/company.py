@@ -5,7 +5,7 @@ A random seed, made once by "room22 init", picks the names and numbers, so
 two installations never look the same. That matters, because attackers
 recognise honeypots by their default values.
 
-The company has five machines on one internal network. A visitor enters
+The company has six machines on one internal network. A visitor enters
 one of them (the "front") and can find the way to the others.
 """
 import base64
@@ -16,7 +16,7 @@ import re
 
 NAME = 'Borealine Freight'
 DOMAIN = 'borealine.internal'
-ROLES = ('files', 'web', 'db', 'corp', 'build')
+ROLES = ('files', 'web', 'db', 'corp', 'build', 'gpu')
 LETTERS = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'
 PEOPLE = ['petra', 'sami', 'elise', 'tomas', 'greta', 'hugo', 'noor', 'viktor', 'lina']
 DAY = 86400
@@ -41,10 +41,11 @@ def mark(name):
 # Who can enter which machine with what they found.
 #   (machine, user): name of the marked password
 PASSWORDS = {('build', 'deploy'): 'deploy', ('web', 'deploy'): 'deploy', ('corp', 'deploy'): 'deploy', ('db', 'deploy'): 'deploy',
-             ('files', 'deploy'): 'deploy', ('files', 'backup'): 'db'}
+             ('files', 'deploy'): 'deploy', ('files', 'backup'): 'db', ('gpu', 'deploy'): 'deploy'}
 #   (from machine, key file): {(machine, user), ...}
 KEYS = {('files', '/root/.ssh/id_ed25519'): {('build', 'deploy'), ('db', 'root')},
-        ('build', '/home/deploy/.ssh/id_rsa'): {('web', 'deploy'), ('corp', 'deploy')},
+        ('build', '/home/deploy/.ssh/id_rsa'): {('web', 'deploy'), ('corp', 'deploy'), ('gpu', 'deploy')},
+        ('gpu', '/root/.ssh/id_ed25519'): {('build', 'deploy'), ('db', 'root')},
         ('web', '/home/deploy/.ssh/id_ed25519'): {('files', 'deploy')}}
 
 
@@ -73,6 +74,11 @@ class Company:
                 mem_kb=gb * 1024 * 1024 - more.randint(200000, 400000), disk_gb=more.choice([100, 250, 600]),
                 uuid='%08x-%04x-4%03x-a%03x-%012x' % (more.getrandbits(32), more.getrandbits(16), more.getrandbits(12), more.getrandbits(12), more.getrandbits(48)),
                 boot=int(boot + more.randint(-40, 30) * DAY + more.randint(0, DAY)))
+        r = random.Random('card:' + seed)                    # its own numbers, so the other five stay the same
+        self.facts['gpu'] = dict(
+            host='vision-01', ip=self.net + str(r.randint(241, 250)), mac='52:54:00:%02x:%02x:%02x' % tuple(r.randint(0, 255) for _ in range(3)), cpu=cpu, cores=16,
+            mem_kb=64 * 1024 * 1024 - r.randint(300000, 500000), disk_gb=1000,
+            uuid='%08x-%04x-4%03x-a%03x-%012x' % (r.getrandbits(32), r.getrandbits(16), r.getrandbits(12), r.getrandbits(12), r.getrandbits(48)), boot=int(boot + r.randint(20, 60) * DAY + r.randint(0, DAY)))
         self.machines, self.handed = {}, {}
 
     def machine(self, role):

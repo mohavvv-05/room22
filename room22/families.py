@@ -67,7 +67,8 @@ def visits(events):
         v = out.setdefault(e['id'], {'id': e['id'], 'ip': e['ip'], 't': e['t'], 'commands': [], 'tries': 0, 'seconds': 0,
                                      'user': '', 'password': '', 'hassh': None, 'client': '', 'urls': [], 'bait': [], 'keys': [],
                                      'rival': False, 'unknown': [], 'tunnels': 0, 'in': False,
-                                     'person': None, 'uploads': [], 'moves': [], 'looks': [], 'took': [], 'why': '', 'shared': 0})
+                                     'person': None, 'uploads': [], 'moves': [], 'looks': [], 'took': [], 'why': '', 'shared': 0,
+                                     'tools': [], 'won': [], 'thrown': False})
         k = e['ev']
         if k == 'command':
             v['commands'].append(e['text'])
@@ -99,6 +100,12 @@ def visits(events):
             v['looks'].append(e['at'])
         elif k == 'file' and e['op'] == 'download':
             v['took'].append(e['path'])
+        elif k == 'tool':
+            v['tools'].append(e['what'])
+        elif k == 'won':
+            v['won'].append(e['over'])
+        elif k == 'thrown':
+            v['thrown'] = True
         elif k == 'shared':
             v['shared'] += 1
         elif k == 'close':

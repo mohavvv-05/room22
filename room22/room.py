@@ -21,19 +21,23 @@ from .disk import Guest
 from .greet import greeting, owner_comes_home
 from .keyboard import Editor, Rhythm, complete, next_key
 from .parse import Incomplete, ShellSyntax
+from .ring import Ring
 from .shell import MAX_WAIT, HangUp, Leave, SessionOver, Shell, finished
 from .transfer import Drop, TooMuch, scp, sftp
 
 DEFAULTS = {
     'listen': '127.0.0.1', 'port': 2222,
-    'front': 'files',                        # the machine visitors enter: files, web or db
+    'front': 'files',                        # the machine visitors enter: files, web, db or gpu
     'max_visits': 60, 'max_per_ip': 6,       # people inside at the same time
     'idle': 120, 'longest': 900,             # seconds, for a program
     'idle_person': 600, 'longest_person': 3600,
     'max_commands': 1000,
     'public_ip': None, 'public_owner': None,             # what "curl ifconfig.me" answers; hidden in recordings
     'owner_visits': True,                    # an administrator logs in when a person stays long
+    'shared': True,                          # attackers find, and can remove, what others left (ring.py)
     'never_let_in': [],                      # your own addresses
+    'telnet_port': 0,                        # a second door for Telnet, 0 is off (with systemd: room22-telnet.socket)
+    'tunnels': True,                         # say yes to tunnels, and answer ourselves: nothing leaves (tunnel.py)
     'keep_samples': False,                   # keep the files attackers bring (always: size and hashes)
     # for the storage program (vault.py)
     'events_per_day': 40 << 20, 'casts_per_day': 60 << 20, 'keep_days': 60, 'sample_size': 8 << 20, 'samples_per_day': 64 << 20, 'samples_total': 256 << 20,
@@ -61,14 +65,21 @@ class Room:
         self.guests, self.planted, self.told = {}, {}, set()
         self.shelf = collections.deque()         # whole uploaded files, the oldest first
         self.received = [0, 0]                   # day, bytes uploaded by everybody
-        self.age = time.time()
+        self.age, self.saved = time.time(), 0
+        self.ring = Ring(company.seed, self.guests, self.planted, self.welcome) if settings.get('shared') else None
+
+    def save(self, now=False):
+        """Give the state of the ring to the storage program, not too often."""
+        if self.ring and self.ring.dirty and (now or time.time() - self.saved > 20):
+            self.saved = time.time()
+            self.line.send({'k': 'ring', 'state': self.ring.state()})
 
     @property
     def front(self):
         """Rebuilt once a day, so last night's backup is really from last night."""
         if time.time() - self.age > 86400:
             self.co.fresh()
-            self.guests.clear()
+            self.forget()
             self.age = time.time()
         return self.co.machine(self.co.front)
 
@@ -77,12 +88,22 @@ class Room:
         front = self.front
         now = time.time()
         for old in [k for k, g in self.guests.items() if now - g.touched > 86400]:
-            del self.guests[old]
-        while len(self.guests) >= 48:
-            del self.guests[min(self.guests, key=lambda k: self.guests[k].touched)]
-        guest = self.guests.setdefault(ip, Guest(self.co, ip))
+            self.forget(old)
+        while len(self.guests) >= 48 and ip not in self.guests:
+            self.forget(min(self.guests, key=lambda k: self.guests[k].touched))
+        guest = self.guests.get(ip) or self.guests.setdefault(ip, Guest(self.co, ip, self.ring))
         guest.layer(front)
         return guest
+
+    def forget(self, ip=None):
+        """The files of one visitor, or of all, are gone from memory. Their traces stay."""
+        if self.ring:
+            self.ring.loosen(ip)
+        self.guests.clear() if ip is None else self.guests.pop(ip, None)
+
+    def is_full(self, ip):
+        """Nobody comes in: too many people, or an address we never want."""
+        return ip in self.set['never_let_in'] or self.inside >= self.set['max_visits'] or self.per_ip.get(ip, 0) >= self.set['max_per_ip'] or self.is_down(ip)
 
     def is_down(self, ip):
         """They restarted the machine a moment ago: it does not answer yet."""
@@ -141,6 +162,9 @@ class Room:
                 self.planted[blob] = visit.ip
             visit.event('key', kind=kind, print=hashlib.sha256(blob.encode()).hexdigest()[:32], note=note)
 
+    telnet = None                            # the second door, when it is open
+    tunnels = 0                              # open at this moment
+
     def warm_up(self):
         """Do everything once, so that no module and no file is missing after the lock."""
         import encodings.idna, encodings.latin_1, encodings.unicode_escape, linecache, stringprep, traceback, unicodedata   # noqa: E401,F401
@@ -151,6 +175,7 @@ class Room:
             w = self.co.machine(role)
             sh = Shell(w, guest.layer(w), 'root', lambda kind, /, **data: None, True, ('192.0.2.9', 40000), guest)
             for line in ('id; ps aux; ls -la /etc | sort | head -3; python3 -c "print(1)"; echo x | base64 | md5sum; systemctl status cron; mysql -e "show tables"; diff /etc/hosts /etc/passwd',
+                         'nvidia-smi; crontab -l; who; uptime; cp /bin/true /tmp/xmrig; chmod +x /tmp/xmrig; /tmp/xmrig -o a.example:1 & sleep 1; pkill xmrig; tar xzf /tmp/no.tgz; unzip /tmp/no.zip',
                          'find / -name "*.conf"; tar czf /tmp/a.tgz /etc; curl http://192.0.2.7/x; top -bn1; dpkg -l; rpm -qa; docker ps; apt list; date; cal; nope'):
                 try:
                     sh.run(line)
@@ -204,6 +229,7 @@ class Session:
         self.home = self.sh
         self.editor, self.rhythm = Editor(), Rhythm()
         self.typed, self.at, self.eof = '', 0, False
+        self.guest.visit, self.guest.note = self.visit.id, self.visit.event
         self.decoder = codecs.getincrementaldecoder('utf-8')('surrogateescape')
         self.began = time.time()
 
@@ -227,6 +253,12 @@ class Session:
             if person is not None:
                 self.visit.person = self.guest.person = person
                 self.visit.event('person', yes=person, why=why)
+
+    def throw_out(self):
+        """Another attacker killed this shell. The connection closes, like on a real server."""
+        self.visit.why = 'thrown out by another attacker'
+        self.visit.event('thrown')
+        asyncio.get_running_loop().call_soon(self.p.channel.get_connection().abort)
 
     def left(self):
         """Seconds this visit may still take."""
@@ -450,6 +482,15 @@ class Session:
         if self.left() <= 0:
             raise Gone('time')
         try:
+            await self.work(sh, line, stdin, keys)
+        finally:
+            if self.room.ring:
+                self.room.ring.sync(self.guest)              # what others can find from now on
+                self.room.save()
+
+    async def work(self, sh, line, stdin, keys):
+        v = self.visit
+        try:
             for _ in sh.pieces(line, stdin, keys):
                 stopped = await self.flush(sh)
                 app, new, sh.app, sh.next = sh.app, sh.next, None, None
@@ -597,6 +638,8 @@ async def enter(room, process):
         return
     if s.tty:
         v.width, v.height = s.size(*process.term_size[:2])
+    if room.ring:
+        room.ring.arrive(s)
     try:
         if process.subsystem or re.match(r'scp\s+(-\w+\s+)*-\w*[tf]\w*\s', process.command or ''):
             await s.files()
@@ -604,7 +647,7 @@ async def enter(room, process):
             await s.single()
         else:
             await s.keyboard(s.sh)
-        v.why = 'left' if not process.command and not process.subsystem else 'done'
+        v.why = v.why or ('left' if not process.command and not process.subsystem else 'done')
     except Gone as e:
         v.why = str(e)
         if v.why == 'idle' and s.tty:
@@ -630,6 +673,9 @@ async def enter(room, process):
         logging.exception('visit %s', v.id)
     finally:
         s.judge()
+        if room.ring:
+            room.ring.leave(s)
+            room.save(True)
         try:
             process.exit(s.home.status & 255)
         except (OSError, asyncssh.Error):

@@ -1,0 +1,15 @@
+# The second door: Telnet. It is closed until you enable it. systemd gives
+# both doors to the same program when that program starts, so restart it once:
+#   systemctl enable --now room22-telnet.socket   needs room22.service stopped
+[Unit]
+Description=Room 22 second door, for Telnet
+Before=room22.service
+
+[Socket]
+FileDescriptorName=telnet
+ListenStream=127.0.0.1:2323
+Backlog=32
+Service=room22.service
+
+[Install]
+WantedBy=sockets.target

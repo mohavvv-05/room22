@@ -2,7 +2,7 @@
 import re
 import time
 
-from .living import load, stamp
+from .living import stamp
 from .systems import waiting
 
 DEBIAN = ('\nThe programs included with the Debian GNU/Linux system are free software;\nthe exact distribution terms for each program are described in the\nindividual files in /usr/share/doc/*/copyright.\n\n'
@@ -39,9 +39,9 @@ def greeting(sh):
     if s.name != 'Ubuntu':
         return 'Linux %s %s %s x86_64\n' % (w.host, s.kernel, s.build) + DEBIAN + last_login(sh)
     count = len(waiting(w.packages))
-    used = 41 if w.role == 'files' else 62
-    rows = [('System load:', '%.2f' % load(w, now, sh.layer.dead)[0], 'Processes:', str(len(sh.everyone()))),
-            ('Usage of /:', '%.1f%% of %.2fGB' % (used, min(w.disk_gb, 80) * .978), 'Users logged in:', '0'),
+    used = {'files': 41, 'gpu': 57}.get(w.role, 62)
+    rows = [('System load:', '%.2f' % sh.load()[0], 'Processes:', str(len(sh.everyone()))),
+            ('Usage of /:', '%.1f%% of %.2fGB' % (used, min(w.disk_gb, 80) * .978), 'Users logged in:', str(len(sh.others()))),
             ('Memory usage:', '%d%%' % (38 + len(w.host) % 9), 'IPv4 address for %s:' % s.iface, w.ip), ('Swap usage:', '1%', '', '')]
     info = ''.join('  %-13s %-20s %s' % (a, b, ('%-22s %s' % (c, d)) if c else '') + '\n' for a, b, c, d in rows)
     info = re.sub(r' +\n', '\n', info)

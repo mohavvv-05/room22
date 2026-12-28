@@ -82,7 +82,7 @@ class Visit:
         self.frames, self.size, self.commands, self.sessions = [], 0, 0, 0
         self.seen, self.count, self.tries, self.received, self.sent = set(), 0, 0, 0, 0
         self.width, self.height = 80, 24
-        self.person = None
+        self.person, self.tunnels, self.open_tunnels = None, 0, 0
         self.done = False
 
     def card(self):

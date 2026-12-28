@@ -37,7 +37,8 @@ PEOPLE = {
                ('systemd-coredump', 999, '/', 0), ('systemd-resolve', 193, '/', 0), ('polkitd', 998, '/', 0), ('sssd', 996, '/', 0), ('chrony', 995, '/var/lib/chrony', 0), ('sshd', 74, '/var/empty/sshd', 0)],
 }
 OF_ROLE = {'web': [('redis', 114, '/var/lib/redis')], 'db': [('mysql', 106, '/nonexistent'), ('Debian-exim', 108, '/var/spool/exim4'), ('prometheus', 110, '/var/lib/prometheus')], 'files': [('ftp', 114, '/srv/ftp')],
-           'corp': [('apache', 48, '/usr/share/httpd'), ('dirsrv', 389, '/usr/share/dirsrv'), ('postfix', 89, '/var/spool/postfix')], 'build': [('gitlab-runner', 997, '/home/gitlab-runner')]}
+           'corp': [('apache', 48, '/usr/share/httpd'), ('dirsrv', 389, '/usr/share/dirsrv'), ('postfix', 89, '/var/spool/postfix')], 'build': [('gitlab-runner', 997, '/home/gitlab-runner')],
+           'gpu': [('nvidia-persistenced', 116, '/nonexistent')]}
 
 NAMES = {'systemd-network': 'systemd Network Management,,,', 'systemd-resolve': 'systemd Resolver,,,', 'systemd-timesync': 'systemd Time Synchronization,,,', 'messagebus': '', 'syslog': '', '_apt': '', 'uuidd': '', 'sshd': '', 'list': 'Mailing List Manager',
          'irc': 'ircd', 'gnats': 'Gnats Bug-Reporting System (admin)', 'mysql': 'MySQL Server,,,', 'Debian-exim': '', 'prometheus': 'Prometheus daemon,,,', 'redis': '', 'ftp': 'ftp daemon,,,', 'nobody': 'nobody', 'dbus': 'System message bus',
@@ -53,6 +54,7 @@ class World:
         self.rng = random.Random('machine:%s:%s' % (role if not box else box['name'], company.seed))
         self.net = company.net if not box else box['ip'].rsplit('.', 1)[0] + '.'
         self.flags, self.busy, self.flow = FLAGS, spec['busy'], spec['flow']
+        self.gpu = spec.get('gpu')               # a graphics card, on one machine
         self.main_unit, self.rival, self.nightly, self.paths, self.chatter, self.boxes = spec['main'], None, None, [], [], []
         self.timers = TIMERS[self.system.family]
         self.modules = ['tcp_diag', 'inet_diag', 'nf_tables', 'nfnetlink', 'intel_rapl_msr', 'kvm_intel', 'kvm', 'joydev', 'input_leds', 'virtio_net', 'net_failover', 'virtio_blk', 'psmouse', 'ext4' if self.system.family == 'debian' else 'xfs', 'floppy']
@@ -76,12 +78,12 @@ class World:
         self._homes()
         furnish(self)
         self._dates()
-        self._processes(BASE[self.system.family] + spec['services'] if not box else [])
+        self._processes(BASE[self.system.family] + spec['services'] if not box else [], spec)
         make_proc(self)
         self._logs()
 
     def data_folder(self):
-        return {'files': '/srv', 'web': '/var/www', 'db': '/var/lib/mysql', 'corp': '/srv', 'build': '/var/lib/docker'}.get(self.role, '/srv')
+        return {'files': '/srv', 'web': '/var/www', 'db': '/var/lib/mysql', 'corp': '/srv', 'build': '/var/lib/docker', 'gpu': '/data'}.get(self.role, '/srv')
 
     # --- helpers for machines.py --------------------------------------------
     def _old(self, low=None, high=None):
@@ -183,7 +185,7 @@ class World:
         nologin = '/usr/sbin/nologin' if s.family == 'debian' else '/sbin/nologin'
         rows = [(n, u, h, sh or nologin) for n, u, h, sh in PEOPLE[s.family]] + [(n, u, h, nologin) for n, u, h in OF_ROLE.get(self.role, [])]
         if not self.box:
-            names = [s.first_user, *co.people[:2], 'admin', 'deploy'] if self.role in ('files', 'web') else [s.first_user, *co.people[:3 if self.role == 'corp' else 2], 'deploy']
+            names = [s.first_user, *co.people[:2], 'admin', 'deploy'] if self.role in ('files', 'web', 'gpu') else [s.first_user, *co.people[:3 if self.role == 'corp' else 2], 'deploy']
             rows += [(n, 1000 + i, '/home/' + n, '/bin/bash') for i, n in enumerate(names)]
         self.rows = rows
         self.users = {n: (uid, home) for n, uid, home, _ in rows}
@@ -377,7 +379,7 @@ class World:
         for name, text in (('.bashrc', skel), ('.profile' if s.family == 'debian' else '.bash_profile', PROFILE), ('.bash_logout', '# ~/.bash_logout\n')):
             self.file('/etc/skel/' + name, text)
 
-    def _processes(self, services):
+    def _processes(self, services, spec):
         r, out, self.ports, self.services = self.rng, [], [], {}
         day = time.strftime('%b%d', time.gmtime(self.boot))
 
@@ -403,11 +405,14 @@ class World:
                 self.services[unit] = dict(unit=unit, about=about, pid=main, rss=sum(p[2] for p in procs), at=self.boot + 4 + (main - 370) // 40, ports=ports, tasks=len(procs))
                 word = procs[0][1].split()[0].rstrip(':').rsplit('/', 1)[-1]
                 self.ports += [(kind, addr, port, word if word != 'fd' else unit, main) for kind, addr, port in ports]
-            if self.role == 'files':
+            if spec.get('rival'):
                 self.rival = r.randint(9000, 20000)
                 add('www-data', self.rival, 1, 2388200, '/tmp/.x/kdevtmpfsi', 'Ssl', cpu=round(self.busy * 100, 1) - 4, vsz=2441336)
             for i in range(self.cores // 2 + 3):
                 add('root', r.randint(20000, 60000), 2, 0, '[kworker/%d:%d-%s]' % (i % self.cores, r.randint(0, 3), r.choice(['events', 'mm_percpu_wq', 'events_power_efficient', 'cgroup_destroy'])), 'I')
+        for p in out:
+            if self.gpu and 'gate-vision' in p['cmd']:
+                p.update(gpu=1886, cpu=18.7)
         self.processes = sorted(out, key=lambda p: p['pid'])
         self.by_pid = {p['pid']: p for p in self.processes}
         self.top_pid = r.randint(61000, 90000) if not self.box else 40

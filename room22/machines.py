@@ -1,4 +1,4 @@
-"""The five machines: what runs on them and what is on their disks.
+"""The six machines: what runs on them and what is on their disks.
 
 A service is written once, here. "ps", "systemctl", "ss", "lsof", /proc and
 the logs all read the same line, so they always agree.
@@ -8,6 +8,7 @@ the logs all read the same line, so they always agree.
 import base64
 
 from .company import DAY, DOMAIN, NAME, mark
+from .gpu import CARD, furnish as card_files
 from .library import shelf
 from .systems import DEBIAN11, ROCKY8, SLIM, UBUNTU20, UBUNTU22
 
@@ -229,11 +230,47 @@ def build(w):
     w.chatter = [('dockerd', 'time="{b}" level=info msg="ignoring event" container={a}{b}{a} module=libcontainerd topic=/tasks/delete'), ('gitlab-runner', 'Checking for jobs... received job={a}{b}'), ('systemd-timesyncd', 'Synchronized to time server {ip}:123.')]
 
 
+# --- 6. The camera at the gate: Ubuntu 20.04 with a graphics card --------------
+def gpu(w):
+    a, b = w.co.people[:2]
+    f, build = w.co.facts, w.co.facts['build']
+    w.file('/opt/gate-vision/config.yaml', f'# reads number plates and container numbers at the gate\ncameras:\n  gate-in:  rtsp://viewer:{mark("camera")}@{w.net}61:554/stream1\n  gate-out: rtsp://viewer:{mark("camera")}@{w.net}62:554/stream1\n'
+           f'model: models/plates-v7.pt\ndevice: cuda:0\nbatch: 8\ndatabase:\n  host: {f["db"]["ip"]}\n  name: portal\n  user: portal\n  password: "{mark("portal")}"\n', mode=0o640, tag='bait')
+    w.file('/opt/gate-vision/app.py', '#!/usr/bin/env python3\n"""Gate camera: finds number plates and container numbers."""\nimport time\n\nimport cv2\nimport torch\nimport yaml\n\nfrom reader import Reader, save\n\ncfg = yaml.safe_load(open("config.yaml"))\n'
+           'model = torch.load(cfg["model"]).to(cfg["device"]).eval()\nreader = Reader(model, cfg)\nwhile True:\n    for name, frame in reader.frames():\n        save(name, reader.read(frame))\n    time.sleep(0.2)\n')
+    w.file('/opt/gate-vision/reader.py', 'import cv2\n\n\nclass Reader:\n    def __init__(self, model, cfg):\n        self.model, self.cams = model, {n: cv2.VideoCapture(u) for n, u in cfg["cameras"].items()}\n')
+    w.file('/opt/gate-vision/requirements.txt', 'torch==2.1.2+cu121\ntorchvision==0.16.2+cu121\nopencv-python-headless==4.8.1.78\nPyYAML==6.0.1\nPyMySQL==1.1.0\n')
+    w.link('/opt/gate-vision/venv/bin/python', '/usr/bin/python3')
+    for n, size in (('plates-v7.pt', 148190232), ('plates-v6.pt', 147902208), ('containers-v3.pt', 88211456)):
+        w.sized('/opt/gate-vision/models/' + n, size, magic='PK\x03\x04\0\0\x08\x08', mode=0o644)
+    for cam in ('gate-in', 'gate-out'):
+        for i in range(9):
+            w.sized(f'/data/frames/{cam}/plate_{(i * 7919 + len(cam) * 31) % 9000 + 1000}.jpg', 150000 + i * 9973 % 60000, magic='\udcff\udcd8\udcff\udce0\0\x10JFIF\0')
+    w.sized('/data/datasets/plates-2026.tar', 214 * 10 ** 9, tag='bait')
+    w.file('/root/notes.txt', f'- card: RTX A5000, 24 GB. the gate camera only needs 2 GB of it\n- {b} trains the new model at night, do not reboot then\n- docker and deployments are on {build["host"]}, my key works there (user deploy)\n'
+           f'- old backups: {f["files"]["host"]}\n', mode=0o600, tag='bait')
+    w.file('/root/.bash_history', f'nvidia-smi\nsystemctl status gate-vision\ncd /opt/gate-vision\nnano config.yaml\nsystemctl restart gate-vision\nnvidia-smi -l 2\ndf -h /data\nmysql -h db-01 -u portal -p portal\nssh deploy@{build["host"]}\nnano /root/notes.txt\nexit\n', mode=0o600, tag='bait')
+    w.keypair('/root/.ssh', 'gpu-root', f'root@{w.host}', 'id_ed25519', 0)
+    w.file('/root/.ssh/config', f'Host {build["host"]}\n    User deploy\n    IdentityFile ~/.ssh/id_ed25519\n', mode=0o600)
+    w.file('/root/.ssh/known_hosts', w.known('build', 'db', 'files'), mode=0o600)
+    w.file('/home/deploy/.ssh/authorized_keys', w.co.public_key('build-deploy', 'deploy@' + build['host']) + '\n', mode=0o600, owner='deploy')
+    w.file(f'/home/{b}/train/train.py', '# plates v8, runs at night\nimport torch\nassert torch.cuda.is_available()\n', owner=b)
+    w.file(f'/home/{b}/.bash_history', 'cd train\nnvidia-smi\nCUDA_VISIBLE_DEVICES=0 python3 train.py --epochs 40 --batch 32\ntail -f nohup.out\nexit\n', owner=b, mode=0o600)
+    w.file('/usr/local/bin/clean-frames.sh', '#!/bin/bash\n# keep two weeks of pictures\nfind /data/frames -name "*.jpg" -mtime +14 -delete\n', mode=0o755)
+    w.file('/etc/cron.d/clean-frames', '15 4 * * * root /usr/local/bin/clean-frames.sh\n')
+    # The same fake rival as on the file server: many attackers look for other miners first.
+    w.program('/tmp/.x/kdevtmpfsi', 2166704, tag='bait')
+    card_files(w)
+    w.nightly = (4, 15, '/usr/local/bin/clean-frames.sh')
+    w.chatter = [('gate-vision', 'gate-in: plate read in {b} ms, sure 0.9{a}'), ('gate-vision', 'gate-out: container number read, saved to db-01'), ('nvidia-persistenced', 'device 0000:00:06.0 - persistence mode enabled.'),
+                 ('systemd-timesyncd', 'Synchronized to time server {ip}:123.')]
+
+
 PHP = [('root', 'php-fpm: master process (/etc/php/7.4/fpm/php-fpm.conf)', 22140)] + [('www-data', 'php-fpm: pool www', 31000 + 900 * i) for i in range(3)]
 NGINX = ('nginx.service', 'A high performance web server and a reverse proxy server', [('root', 'nginx: master process /usr/sbin/nginx -g daemon on; master_process on;', 1540)] + [('www-data', 'nginx: worker process', 5320)] * 2, [('tcp', ALL, 80)])
 
 ROLES = {
-    'files': dict(system=UBUNTU20, fill=files, busy=3.85, flow=28000, main='cron', extra={'nginx': '1.18.0-0ubuntu1.7', 'vsftpd': '3.0.5-0ubuntu0.20.04.2', 'mariadb-client-10.3': '1:10.3.39-0ubuntu0.20.04.2', 'mysql-common': '5.8+1.0.5ubuntu2'},
+    'files': dict(system=UBUNTU20, fill=files, rival=True, busy=3.85, flow=28000, main='cron', extra={'nginx': '1.18.0-0ubuntu1.7', 'vsftpd': '3.0.5-0ubuntu0.20.04.2', 'mariadb-client-10.3': '1:10.3.39-0ubuntu0.20.04.2', 'mysql-common': '5.8+1.0.5ubuntu2'},
                   services=UBUNTU + [NGINX, ('vsftpd.service', 'vsftpd FTP server', [('root', '/usr/sbin/vsftpd /etc/vsftpd.conf', 3120)], [('tcp', ALL, 21)])]),
     'web': dict(system=UBUNTU20, fill=web, busy=.42, flow=41000, main='nginx', extra={'nginx': '1.18.0-0ubuntu1.7', 'php7.4-fpm': '7.4.3-4ubuntu2.29', 'php7.4-mysql': '7.4.3-4ubuntu2.29', 'php7.4-cli': '7.4.3-4ubuntu2.29', 'redis-server': '5:5.0.7-2ubuntu0.1', 'mariadb-client-10.3': '1:10.3.39-0ubuntu0.20.04.2', 'git': '1:2.25.1-1ubuntu3.14'},
                 services=UBUNTU + [NGINX[:3] + ([('tcp', ALL, 80), ('tcp', ALL, 443)],), ('php7.4-fpm.service', 'The PHP 7.4 FastCGI Process Manager', PHP, []),
@@ -254,6 +291,10 @@ ROLES = {
                                                                                                 ('root', '/usr/bin/docker-proxy -proto tcp -host-ip 0.0.0.0 -host-port 5000 -container-ip 172.17.0.6 -container-port 5000', 3380), ('systemd+', 'node server.js', 142880), ('systemd+', 'python worker.py', 61220),
                                                                                                 ('systemd+', '/opt/erlang/lib/erlang/erts-13.2.2.4/bin/beam.smp -W w -MBas ageffcbf', 151200), ('472', 'grafana server --homepath=/usr/share/grafana', 98120)], [('tcp', ALL, 8080), ('tcp', ALL, 5000), ('tcp', ALL, 3000), ('tcp', ME, 15672)]),
                                      ('gitlab-runner.service', 'GitLab Runner', [('root', '/usr/bin/gitlab-runner run --working-directory /home/gitlab-runner --config /etc/gitlab-runner/config.toml', 41880)], [])]),
+    'gpu': dict(system=UBUNTU20, fill=gpu, busy=3.9, flow=310000, main='gate-vision', gpu=CARD, rival=True,
+                extra={'nvidia-driver-535': '535.183.01-0ubuntu0.20.04.1', 'nvidia-utils-535': '535.183.01-0ubuntu0.20.04.1', 'nvidia-compute-utils-535': '535.183.01-0ubuntu0.20.04.1', 'cuda-toolkit-12-2': '12.2.2-1', 'python3-venv': '3.8.2-0ubuntu2'},
+                services=UBUNTU + [('nvidia-persistenced.service', 'NVIDIA Persistence Daemon', [('nvidia-+', '/usr/bin/nvidia-persistenced --user nvidia-persistenced --no-persistence-mode --verbose', 1908)], []),
+                                   ('gate-vision.service', 'Gate camera: number plates and containers', [('root', '/opt/gate-vision/venv/bin/python /opt/gate-vision/app.py', 3180244)], [])]),
     'box': dict(system=SLIM, fill=lambda w: None, busy=.3, flow=900, main='', extra={}, services=[]),
 }
 WEEK = 7 * DAY

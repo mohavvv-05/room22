@@ -17,12 +17,13 @@ UMask=0077
 Restart=on-failure
 RestartSec=5
 
-# Everything it may know: its keys, the seed of the fake company and your
-# settings. systemd reads the files and hands over a copy. The program never
+# Everything it may know: its keys, the seed of the fake company, your
+# settings, and what attackers left for each other before the last restart. systemd reads the files and hands over a copy. The program never
 # sees the folder they are in.
 LoadCredential=keys:/var/lib/private/room22/keys
 LoadCredential=seed:/var/lib/private/room22/seed.json
 LoadCredential=settings:/var/lib/private/room22/room22.toml
+LoadCredential=ring:/var/lib/private/room22/ring.json
 OpenFile=/run/room22/line:line
 
 # 1. No way out: its own empty network. Visitors come in through the

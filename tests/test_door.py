@@ -3,6 +3,7 @@ comparison with the real OpenSSH that is installed on this machine."""
 import asyncio
 import getpass
 import os
+import socket
 import subprocess
 import tempfile
 import unittest
@@ -84,16 +85,31 @@ class Attacks(unittest.IsolatedAsyncioTestCase):
             c2.close()
 
     async def test_no_way_out(self):
+        real = []                                            # a real server on this machine: nobody may ever arrive there
+        server = await asyncio.start_server(lambda r, w: real.append(1), '127.0.0.1', 0)
+        port = server.sockets[0].getsockname()[1]
         async with Lab() as lab:
             c = await lab.login()
-            for attempt in (c.open_connection('127.0.0.1', 22), c.open_unix_connection('/run/systemd/private')):
-                with self.assertRaises(asyncssh.ChannelOpenError):
-                    await attempt
+            for host in ('127.0.0.1', 'localhost', '::1', '0.0.0.0', socket.gethostname()):
+                r, w = await c.open_connection(host, port)   # a tunnel opens, but it leads nowhere (tunnel.py)
+                w.write(b'GET / HTTP/1.1\r\nHost: a\r\n\r\n')
+                self.assertIn(b'It works!', await asyncio.wait_for(r.read(999), 5))
+                w.close()
+            self.assertEqual(real, [])
+            self.assertEqual(len(lab.events('tunnel')), 5)
+            with self.assertRaises(asyncssh.ChannelOpenError):
+                await c.open_unix_connection('/run/systemd/private')
             for attempt in (c.forward_remote_port('', 0, '127.0.0.1', 80), c.forward_remote_path('/tmp/room22.sock', '/tmp/x')):
                 with self.assertRaises(asyncssh.ChannelListenError):
                     await attempt
             self.assertFalse(os.path.exists('/tmp/room22.sock'))
-            self.assertEqual(len(lab.events('tunnel')), 4)
+            self.assertEqual(len(lab.events('tunnel')), 8)
+            c.close()
+        server.close()
+        async with Lab(tunnels=False) as lab:
+            c = await lab.login()
+            with self.assertRaises(asyncssh.ChannelOpenError):
+                await c.open_connection('127.0.0.1', port)
             c.close()
 
     @unittest.skipUnless(os.path.exists('/usr/sbin/sshd'), 'no OpenSSH here')

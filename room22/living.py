@@ -66,7 +66,7 @@ def make_proc(w):
     s = w.system
     booted = lambda sh: (sh.boot() if sh else w.boot)
     live('/proc/uptime', lambda t, sh: '%.2f %.2f\n' % (t - booted(sh), (t - booted(sh)) * w.cores * (1 - min(.95, w.busy / w.cores))))
-    live('/proc/loadavg', lambda t, sh: '%.2f %.2f %.2f %d/%d %d\n' % (*load(w, t, rival_dead(w, sh)), 1 + int(t) % 5, 3 * len(w.processes) + 90, sh.pid + 9 if sh else 4242))
+    live('/proc/loadavg', lambda t, sh: '%.2f %.2f %.2f %d/%d %d\n' % (*(sh.load() if sh else load(w, t)), 1 + int(t) % 5, 3 * len(w.processes) + 90, sh.pid + 9 if sh else 4242))
     live('/proc/meminfo', lambda t, sh: meminfo(w, t))
     live('/proc/stat', lambda t, sh: stat(w, t, booted(sh)))
     live('/proc/net/dev', lambda t, sh: 'Inter-|   Receive                                                |  Transmit\n face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n'
@@ -130,10 +130,6 @@ def stat(w, t, boot):
     row = lambda n: '%d %d %d %d %d 0 %d 0 0 0' % (s * 100 * n * share, s * n * .1, s * n * 1.3, s * 100 * n * (1 - share), s * n * .2, s * n * .05)
     return 'cpu  %s\n' % row(w.cores) + ''.join('cpu%d %s\n' % (i, row(1)) for i in range(w.cores)) + \
         'intr %d\nctxt %d\nbtime %d\nprocesses %d\nprocs_running 2\nprocs_blocked 0\n' % (s * 410, s * 702, boot, 20000 + s // 40)
-
-
-def rival_dead(w, sh):
-    return bool(sh and w.rival and w.rival in sh.layer.dead)
 
 
 FILES = ('cgroup', 'cmdline', 'comm', 'cwd', 'environ', 'exe', 'fd', 'limits', 'maps', 'mounts', 'oom_score', 'root', 'stat', 'statm', 'status')

@@ -1,4 +1,4 @@
-"""Shows the recordings in the terminal: visits, replay, timeline, families, report."""
+"""Shows the recordings in the terminal: visits, replay, timeline, families, report, live, ring."""
 import glob
 import json
 import os
@@ -100,8 +100,66 @@ SAY = {
     'inside-login': lambda e: '%s %s@%s with "%s"' % ('opens' if e['ok'] else 'fails at', e['user'], e['to'], e['password']), 'person': lambda e: ('is a person: ' if e['yes'] else 'is a program: ') + e['why'],
     'run': lambda e: 'starts ' + e['path'], 'key': lambda e: 'leaves a key: ' + e['note'], 'password': lambda e: 'changes the password of %s to "%s"' % (e['user'], e['new']), 'tunnel': lambda e: 'wants to use us as a proxy to ' + e['to'],
     'sql': lambda e: 'asks the database: ' + e['text'], 'rival': lambda e: 'kills the fake rival miner', 'owner': lambda e: 'is asked by %s: "%s"' % (e['who'], e['says']), 'escape': lambda e: 'tries to leave a container: ' + e['how'],
+    'threw': lambda e: ('kills the shell of another attacker (%s)' % e['of'] if e['what'] == 'session' else 'throws out a %s of another attacker (%s): %s' % (e['what'], e['of'], e['name'])),
+    'hit': lambda e: 'kills %s of %s, but it comes back by itself' % (e['name'], e['of']), 'won': lambda e: 'WINS against %s: %s' % (e['over'], ', '.join(e['what'])) + (', and takes the server' if e['belt'] else ''),
+    'belt': lambda e: 'now holds the server', 'robbed': lambda e: 'comes back, and another attacker took everything: ' + ', '.join(e['names']), 'thrown': lambda e: 'is thrown out by another attacker',
+    'tool': lambda e: 'starts a %s: %s' % (e['what'], e['name']) + (', for %s' % e['pool'] if e.get('pool') else ''), 'inside': lambda e: 'unpacks %s: %d files' % (e['name'], e['count']),
+    'clue': lambda e: 'left a clue in %s: %s' % (e['path'], '; '.join('%s %s' % (k, ', '.join(e[k])) for k in ('pools', 'wallets', 'chat', 'links') if e.get(k))),
+    'through': lambda e: 'sends %d bytes to %s, through our dead end (%s) %s' % (e['size'], e['to'], e['kind'], e['what']),
     'shared': lambda e: 'knows a password we only showed to %s' % e['first'], 'close': lambda e: 'is gone after %s s: %s' % (e['seconds'], e['why']),
 }
+
+
+def told(e):
+    """One event in plain words."""
+    return SAY.get(e['ev'], lambda e: e['ev'] + ' ' + json.dumps({k: v for k, v in e.items() if k not in ('t', 'ev', 'id', 'ip')}))(e)
+
+
+def live(folder, id_=None, *_):
+    """What happens at this moment. Ctrl+C stops watching; the attacker does not notice."""
+    quiet = {'knock', 'look', 'file', 'person'} if not id_ else set()
+    print('%sWatching Room 22.%s Ctrl+C stops it.' % (B, X))
+    path, f, left = '', None, ''
+    while True:
+        today = os.path.join(folder, 'events-%s.jsonl' % time.strftime('%F', time.gmtime()))
+        if today != path and os.path.exists(today):
+            f = open(today, encoding='utf-8')
+            f.seek(0, 2 if not path else 0)
+            path, left = today, ''
+        for line in (f.read(1 << 20) if f else '').splitlines(True):
+            left += line
+            if not left.endswith('\n'):
+                break
+            line, left = left, ''
+            try:
+                e = json.loads(line)
+            except ValueError:
+                continue
+            if 'id' not in e or id_ and not e['id'].startswith(id_) or e['ev'] in quiet and not (e['ev'] == 'person' and e['yes']) or not id_ and e['ev'] == 'login' and not e['ok']:
+                continue
+            color = {'command': C, 'login': B, 'threw': O, 'won': O, 'person': O, 'thrown': O}.get(e['ev'], D)
+            print('%s %s%-4s %-15s%s %s%s%s' % (time.strftime('%H:%M:%S', time.gmtime(e['t'])), D, e['id'][:4], e['ip'], X, color, safe(told(e)).replace('\n', '\n' + ' ' * 31), X), flush=True)
+            for _, tech, name, say in explain(e['text']) if e['ev'] == 'command' else ():
+                print(' ' * 31 + '%s%s (%s %s)%s' % (O, say, tech, name, X), flush=True)
+        time.sleep(.5)
+
+
+def ring(folder, *_):
+    """Who holds the server now, and who threw out whom."""
+    try:
+        with open(os.path.join(folder, 'ring.json'), encoding='utf-8') as f:
+            r = json.loads(f.read() or '{}')
+    except FileNotFoundError:
+        r = {}
+    now, k = time.time(), r.get('king')
+    long = lambda s: '%d days' % (s // 86400) if s > 172800 else '%d hours' % (s // 3600) if s > 7200 else '%d minutes' % (s // 60)
+    print('%sThe server belongs to %s%s' % (B, '%s, for %s' % (k['ip'], long(now - k['since'])) if k else 'nobody', X))
+    for t in r.get('traces', []):
+        print('  %-8s %-15s %s%-44s%s %s ago' % (t['kind'], t['ip'], C, safe(t['name'] if t['kind'] in ('program', 'user', 'key') else t['path']), X, long(now - t['since'])))
+    if r.get('fights'):
+        print('\n%sThe last fights%s' % (B, X))
+    for f in r.get('fights', [])[-15:]:
+        print('  %s  %s threw out %s: %s%s' % (time.strftime('%d %b %H:%M', time.gmtime(f['t'])), f['by'], f['of'], ', '.join(f['what']), ', and took the server' if f['belt'] else ''))
 
 
 def timeline(folder, id_, *_):
@@ -111,7 +169,7 @@ def timeline(folder, id_, *_):
         sys.exit('Give the ID of a visit. "visits" lists them.')
     print('%sVisit %s%s from %s, %s UTC' % (B, mine[0]['id'], X, mine[0]['ip'], time.strftime('%d %b %Y %H:%M', time.gmtime(mine[0]['t']))))
     for e in mine:
-        say = SAY.get(e['ev'], lambda e: e['ev'] + ' ' + json.dumps({k: v for k, v in e.items() if k not in ('t', 'ev', 'id', 'ip')}))(e)
+        say = told(e)
         color = {'command': C, 'login': B, 'bait': O, 'upload': O, 'move': O, 'person': O}.get(e['ev'], D)
         print('%8.1f s    %s%s%s%s' % (e['t'] - mine[0]['t'], '[%s] ' % e['on'] if 'on' in e else '', color, safe(say).replace('\n', '\n' + ' ' * 14) if e['ev'] != 'upload' else safe(say), X))
 
@@ -183,12 +241,15 @@ def report(folder, *_):
                      ('Left a key', sum(bool(x['keys']) for x in v)), ('Tried to use us as a proxy', sum(bool(x['tunnels']) for x in v)),
                      ('Typed by a person', sum(x['person'] is True for x in inside)), ('Went to another machine', sum(bool(x['moves']) for x in v)),
                      ('Files brought to us', sum(len(x['uploads']) for x in v)), ('Different files', len({u['sha256'] for x in v for u in x['uploads']})), ('Took files away', sum(bool(x['took']) for x in v)),
-                     ('Used a leaked password', sum(bool(x['shared']) for x in v)), ('Families', len(group(v))), ('Our own bugs', sum(e['ev'] == 'bug' for e in ev))]:
+                     ('Used a leaked password', sum(bool(x['shared']) for x in v)), ('Started a tool', sum(bool(x['tools']) for x in v)), ('Came by Telnet', sum(x['client'] == 'telnet' for x in v)), ('Families', len(group(v))), ('Our own bugs', sum(e['ev'] == 'bug' for e in ev))]:
         print('  %-28s %s' % (label, n))
     looks = {}
     for x in v:
         for topic in set(x['looks']):
             looks[topic] = looks.get(topic, 0) + 1
+    wasted = sum(x['seconds'] for x in v if x['in'])
+    print('  %-28s %s' % ('Time they lost here', '%d hours %d minutes' % (wasted // 3600, wasted % 3600 // 60)))
+    print('  %-28s %s' % ('Fights won', sum(e['ev'] == 'won' for e in ev)))
     if looks:
         print('  What they want to know:', ', '.join('%s %d' % x for x in sorted(looks.items(), key=lambda x: -x[1])[:8]))
     if unknown:

@@ -11,6 +11,8 @@ are counted again, and the time is ours.
   events-2026-12-27.jsonl   one line for each event
   casts/2026-12-27/ID.cast  the whole visit with its timing, to replay it
   samples/SHA256.r22        a file an attacker brought, if you want to keep them
+  ring.json                 what attackers left for each other, so a restart changes nothing
+  rings.json                the last persons who came in, for the bell (bell.py)
 
 A sample is packed and scrambled, so nothing can start it by accident.
 """
@@ -23,6 +25,7 @@ import time
 import zlib
 
 LONGEST_LINE = 4 * 1024 * 1024
+BIGGEST_RING = 256 * 1024
 KINDS = re.compile(r'[a-z][a-z-]{1,19}')
 IDS = re.compile(r'[0-9a-f]{10}')
 MAGIC, SCRAMBLE = b'ROOM22 SAMPLE 1\n', 0x5a
@@ -38,6 +41,7 @@ class Vault:
         self.day, self.file, self.coming, self.bad = None, None, {}, 0
         for name in ('casts', 'samples'):
             os.makedirs(os.path.join(folder, name), mode=0o750, exist_ok=True)
+        self.rings = []
         self.stored = sum(e.stat().st_size for e in os.scandir(os.path.join(folder, 'samples')))
 
     # --- one line from the front door ---------------------------------------
@@ -46,7 +50,7 @@ class Vault:
         try:
             m = json.loads(line)
             kind = m.pop('k')
-            {'event': self.event, 'cast': self.cast, 'sample': self.sample}[kind](**m)
+            {'event': self.event, 'cast': self.cast, 'sample': self.sample, 'ring': self.ring}[kind](**m)
             return True
         except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
             self.bad += 1
@@ -95,6 +99,22 @@ class Vault:
         if not KINDS.fullmatch(ev) or 'id' in data and not IDS.fullmatch(data['id']):
             raise ValueError('strange event')
         self.write({'t': round(t, 3), 'ev': ev, **data})
+        if ev == 'person' and data.get('yes') is True and 'id' in data:
+            self.rings = self.rings[-19:] + [{'t': round(now, 3), 'id': data['id']}]
+            self.replace('rings.json', self.rings)
+
+    def ring(self, state):
+        """The state of the ring, for the next start and for the website."""
+        if not isinstance(state, dict) or len(json.dumps(state)) > BIGGEST_RING:
+            raise ValueError('strange ring')
+        self.replace('ring.json', {**state, 't': round(time.time())})
+
+    def replace(self, name, data):
+        """Write a new file and swap it, so nobody ever reads half of it."""
+        path = os.path.join(self.folder, name)
+        with open(path + '.new', 'w', encoding='utf-8') as f:
+            json.dump(data, f)
+        os.replace(path + '.new', path)
 
     def cast(self, id, head, frames):
         self.today()

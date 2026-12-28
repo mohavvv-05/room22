@@ -1,0 +1,11 @@
+# Looks every minute if a person came in. Closed until you enable it:
+#   systemctl enable --now room22-bell.timer
+[Unit]
+Description=Room 22 bell, every minute
+
+[Timer]
+OnCalendar=*:*:30
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

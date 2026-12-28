@@ -1,7 +1,7 @@
 """The network, seen from inside the fake company.
 
 Nothing here opens a connection. An address on the internet is written in
-the log and gets a believable answer. The five machines of the company can
+the log and gets a believable answer. The machines of the company can
 be reached: "ssh db-01" really brings the visitor to the fake database.
 """
 import hashlib

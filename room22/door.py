@@ -34,12 +34,14 @@ from .commands import PATHS
 from .company import Company
 from .record import Line, Visit
 from .room import DEFAULTS, Room, enter
+from .tunnel import nowhere
+from . import telnet
 
 # The same lists, in the same order, as OpenSSH 8.2 (Ubuntu 20.04) and 8.4
 # (Debian 11). Tools recognise a server by them, so the library's own
 # defaults would give us away. That is also why only the machines with these
 # two versions can stand at the front: the others are reached from inside.
-FRONTS = ('files', 'web', 'db')
+FRONTS = ('files', 'web', 'db', 'gpu')
 KEX = ['curve25519-sha256', 'curve25519-sha256@libssh.org', 'ecdh-sha2-nistp256', 'ecdh-sha2-nistp384', 'ecdh-sha2-nistp521',
        'diffie-hellman-group-exchange-sha256', 'diffie-hellman-group16-sha512', 'diffie-hellman-group18-sha512', 'diffie-hellman-group14-sha256']
 CIPHERS = ['chacha20-poly1305@openssh.com', 'aes128-ctr', 'aes192-ctr', 'aes256-ctr', 'aes128-gcm@openssh.com', 'aes256-gcm@openssh.com']
@@ -52,6 +54,8 @@ _known = {name.decode() for name in asyncssh.mac.get_mac_algs()}
 MISSING = [name for name in MACS if name not in _known]
 MACS = [name for name in MACS if name in _known]
 
+TUNNELS, AT_ONCE, ALL_AT_ONCE = 40, 8, 60     # tunnels of one visit, at the same time, and of everybody
+WINDOW = 32 * 1024
 HOST_KEYS = ['rsa-sha2-512', 'rsa-sha2-256', 'ssh-rsa', 'ecdsa-sha2-nistp256', 'ssh-ed25519']
 
 
@@ -63,7 +67,7 @@ class Door(asyncssh.SSHServer):
     def connection_made(self, conn):
         self.conn = conn
         room, ip = self.room, (conn.get_extra_info('peername') or ('?', 0))[0].replace('::ffff:', '')
-        if ip in room.set['never_let_in'] or room.inside >= room.set['max_visits'] or room.per_ip.get(ip, 0) >= room.set['max_per_ip'] or room.is_down(ip):
+        if room.is_full(ip):
             conn.abort()
             return
         self.ip, self.counted = ip, True
@@ -118,7 +122,7 @@ class Door(asyncssh.SSHServer):
 
     def validate_public_key(self, username, key):
         blob = key.export_public_key('openssh').split()[1].decode()
-        good = blob in self.room.planted and username in self.room.front.users
+        good = (blob in self.room.planted or bool(self.room.ring and self.room.ring.opens(blob, username))) and username in self.room.front.users
         self.visit.tries += 1
         self.visit.event('login', user=username[:64], key=hashlib.sha256(blob.encode()).hexdigest()[:32], ok=good)
         if good:
@@ -132,8 +136,23 @@ class Door(asyncssh.SSHServer):
 
     # --- no way out ------------------------------------------------------
     def connection_requested(self, dest_host, dest_port, orig_host, orig_port):
-        self.visit.event('tunnel', to='%s:%s' % (dest_host[:200], dest_port))
-        return False
+        v = self.visit
+        v.event('tunnel', to='%s:%s' % (dest_host[:200], dest_port))
+        v.tunnels += 1
+        room = self.room
+        if not room.set['tunnels'] or v.tunnels > TUNNELS or v.open_tunnels >= AT_ONCE or room.tunnels >= ALL_AT_ONCE:
+            return False
+
+        async def end(reader, writer):
+            v.open_tunnels += 1
+            room.tunnels += 1
+            try:
+                await nowhere(v, dest_host, dest_port, reader, writer, room.set['public_ip'] or '192.0.2.1')
+            finally:
+                v.open_tunnels -= 1
+                room.tunnels -= 1
+        # A small window: whoever pushes a lot of data has to wait, so many tunnels cannot fill the memory
+        return self.conn.create_tcp_channel(window=WINDOW), end
 
     def server_requested(self, listen_host, listen_port):
         self.visit.event('tunnel', to='listen %s:%s' % (listen_host[:200], listen_port))
@@ -222,7 +241,16 @@ def open_room(folder, settings=None):
     else:
         line = Line(pipe=pipe)
     public = [k.export_public_key('openssh').decode().strip() for k in keys]
-    return Room(Company(seed['seed'], seed['boot'], PATHS, settings['front'], settings['public_ip'], settings['public_owner'], public), line, settings), keys
+    room = Room(Company(seed['seed'], seed['boot'], PATHS, settings['front'], settings['public_ip'], settings['public_owner'], public), line, settings)
+    if room.ring:                                            # who was here before we started again?
+        try:
+            with open(where('ring') if given else where('ring.json'), encoding='utf-8') as f:
+                room.ring.load(json.loads(f.read(1 << 19) or '{}'))
+        except (OSError, ValueError, TypeError, AttributeError, KeyError) as e:
+            room.ring.wipe()
+            if not isinstance(e, FileNotFoundError):
+                line.event('ring-lost', why=type(e).__name__)
+    return room, keys
 
 
 async def serve(folder, settings=None, ready=None, locked=False):
@@ -236,6 +264,9 @@ async def serve(folder, settings=None, ready=None, locked=False):
         server_version=room.front.system.ssh.removeprefix('SSH-2.0-'), kex_algs=KEX, encryption_algs=CIPHERS, mac_algs=MACS, compression_algs=['none', 'zlib@openssh.com'],
         signature_algs=['ssh-ed25519', 'ssh-rsa', 'rsa-sha2-256', 'rsa-sha2-512', 'ecdsa-sha2-nistp256', 'ecdsa-sha2-nistp384', 'ecdsa-sha2-nistp521'],
         send_server_host_keys=True, login_timeout=60, agent_forwarding=False, x11_forwarding=False, gss_host=None)
+    second = gifts().get('telnet')
+    if second is not None or room.set['telnet_port'] and door is None:           # -1: any free port, for the tests
+        room.telnet = await telnet.serve(room, socket.socket(fileno=second) if second is not None else socket.create_server((room.set['listen'], max(0, room.set['telnet_port'])), backlog=32))
     shut = 0
     if locked:
         from .lock import lock
