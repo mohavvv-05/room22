@@ -93,3 +93,7 @@ The idea of an SSH honeypot is not new: [Cowrie](https://github.com/cowrie/cowri
 1. Let real bots in, and publish what they do.
 2. Run it next to Cowrie for two weeks and publish the numbers.
 3. Build the room on my portfolio, with replays.
+
+## Licence
+
+[MIT](LICENSE). AsyncSSH is installed separately and keeps its own licence.
