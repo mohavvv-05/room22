@@ -168,7 +168,7 @@ def process_file(sh, path):
         real = {'/sbin/init': '/usr/lib/systemd/systemd'}.get(real, real)
         return Node('l', '' if kernel else real, 0o777 if mine else 0, owner, owner, t)
     if what in ('cwd', 'root'):
-        return Node('l', (sh.cwd if p['pid'] in (sh.pid, sh.current) else '/') if what == 'cwd' else '/', mtime=t)
+        return Node('l', works_in(sh, p, cmd) if what == 'cwd' else '/', mtime=t)
     if what == 'fd':
         return Node('d', '', 0o500, owner, owner, t, size=0)
     if what[:3] == 'fd/' and what[3:] in sh.tubes and p.get('own'):      # cat <(ls)
@@ -180,6 +180,14 @@ def process_file(sh, path):
     if what not in FILES:
         return None
     return node(lambda: facts(sh, p, name, cmd, kernel, owner)[what], 0o400 if what == 'environ' else 0o444)      # written when somebody reads it
+
+
+def works_in(sh, p, cmd):
+    """The folder a program runs in."""
+    if p['pid'] in (sh.pid, sh.current):
+        return sh.cwd
+    place = cmd.split()[0].rsplit('/', 1)[0] if cmd[:1] == '/' else ''
+    return place if place.startswith(('/tmp', '/var/tmp', '/dev/shm', '/opt', '/srv', '/home')) else '/'
 
 
 def facts(sh, p, name, cmd, kernel, owner):

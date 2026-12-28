@@ -123,14 +123,29 @@ def human(n):
 
 @builtin('cd')
 def cd(sh, args, io):
+    dash = sh.name == 'sh' and sh.world.system.family == 'debian'
+    args, real = args[:], False
+    while len(args) > 1 and args[1][:1] == '-' and args[1] != '-':
+        word = args.pop(1)
+        if word == '--':
+            break
+        bad = re.sub(r'[LP]' if dash else r'[LPe@]', '', word[1:])
+        if bad:
+            io.err('%s: cd: %s\n' % (sh.prefix(), 'Illegal option -' + bad[0] if dash else '-%s: invalid option\ncd: usage: cd [-L|[-P [-e]] [-@]] [dir]' % bad[0]))
+            return 2
+        real = 'P' in word
+    args = args[:2] if dash else args                        # dash does not mind more words, bash does
     name = args[1] if len(args) > 1 else sh.home
     name = sh.vars.get('OLDPWD', sh.cwd) if name == '-' else name
-    path = sh.path(name)
+    path = sh.layer.resolve(name, sh.cwd) if real and name else sh.path(name)
     node = sh.layer.raw(path)
     if len(args) > 2:
         io.err('%s: cd: too many arguments\n' % sh.prefix())
         return 1
     if node is None or node.kind != 'd' or not sh.allowed(node, 1) or not sh.reach(path):
+        if dash:
+            io.err("%s: cd: can't cd to %s\n" % (sh.prefix(), name))
+            return 2
         why = 'Permission denied' if not sh.reach(path) else 'No such file or directory' if node is None else 'Not a directory' if node.kind != 'd' else 'Permission denied'
         io.err('%s: cd: %s: %s\n' % (sh.prefix(), name, why))
         return 1
@@ -680,11 +695,12 @@ def crontab(sh, args, io):
 @program('bash', 'sh', 'dash', 'rbash')
 def bash(sh, args, io):
     flags, rest = options(args, 'c')
+    me = args[0].rsplit('/', 1)[-1]
     if '--version' in args:
         io.out('GNU bash, version %s(1)-release (x86_64-pc-linux-gnu)\nCopyright (C) 2019 Free Software Foundation, Inc.\nLicense GPLv3+: GNU GPL version 3 or later <http://gnu.org/licenses/gpl.html>\n' % sh.world.system.bash)
         return 0
     if 'c' in flags:
-        return sh.script(str(flags['c']), rest or ['bash'], io)
+        return sh.script(str(flags['c']), rest or [me], io)
     if rest and 's' not in flags:
         path = sh.path(rest[0])
         node, text = sh.layer.raw(path), sh.read(rest[0])
@@ -699,7 +715,7 @@ def bash(sh, args, io):
         return 0
     text = io.stdin.all()
     if text.strip():
-        return sh.script(text, ['bash'], io)
+        return sh.script(text, [me], io)
 
 
 @program('screen', 'tmux')

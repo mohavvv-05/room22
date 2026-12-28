@@ -10,7 +10,7 @@ import time
 
 from .commands import builtin, human, number, options, program, table
 from .company import DOMAIN
-from .living import load, log_lines, meminfo, stamp
+from .living import load, log_lines, meminfo, stamp, works_in
 from .shell import HangUp
 
 
@@ -21,7 +21,17 @@ def day(t, now):
 
 def used(p, now):
     """Processor seconds a process has used since it started."""
-    return max(0, int((now - p['t']) * p['cpu'] / 100 + (now - p['t']) * (sum(map(ord, p['cmd'])) % 17) / 90000 * (p['rss'] > 0)))
+    return max(0, int((now - p['t']) * p['cpu'] / 100 + (now - p['t']) * (sum(map(ord, p['cmd'])) % 17) / 90000 * (p['rss'] > 0 and 'agetty' not in p['cmd'])))
+
+
+def clock(t):
+    """[days-]hours:minutes:seconds, as ps writes it."""
+    return ('%d-' % (t // 86400) if t >= 86400 else '') + '%02d:%02d:%02d' % (t % 86400 // 3600, t % 3600 // 60, t % 60)
+
+
+def clock_top(t, part):
+    """top has nine letters for the time: it takes the finest form that fits."""
+    return next(x for x in ('%d:%02d.%02d' % (t // 60, t % 60, part), '%d:%02d' % (t // 60, t % 60), '%d,%02d' % (t // 3600, t % 3600 // 60), '%dh' % (t // 3600)) if len(x) <= 9)
 
 
 def short(cmd):
@@ -491,7 +501,7 @@ def field(sh, p, name, now):
     t = used(p, now)
     e = int(max(0, now - p['t']))
     return {'pid': p['pid'], 'ppid': p['ppid'], 'uid': sh.world.users.get(p['user'], (0,))[0], 'comm': short(p['cmd']), 'ucmd': short(p['cmd']), 'pcpu': p['cpu'], '%cpu': p['cpu'], 'c': int(min(99, p['cpu'])), 'pmem': p['mem'], '%mem': p['mem'], 'rss': p['rss'], 'vsz': p['vsz'],
-            'stat': p['stat'], 's': p['stat'][:1], 'state': p['stat'][:1], 'tty': p['tty'], 'tt': p['tty'], 'time': '%02d:%02d:%02d' % (t // 3600, t % 3600 // 60, t % 60), 'etimes': e, 'ni': 0, 'pri': 19, 'nlwp': 1, 'start': day(p['t'], now), 'lstart': stamp(p['t'], '%a %b %e %H:%M:%S %Y'),
+            'stat': p['stat'], 's': p['stat'][:1], 'state': p['stat'][:1], 'tty': p['tty'], 'tt': p['tty'], 'time': clock(t), 'etimes': e, 'ni': 0, 'pri': 19, 'nlwp': 1, 'start': day(p['t'], now), 'lstart': stamp(p['t'], '%a %b %e %H:%M:%S %Y'),
             'etime': ('%d-' % (e // 86400) if e >= 86400 else '') + ('%02d:' % (e % 86400 // 3600) if e >= 3600 else '') + '%02d:%02d' % (e % 3600 // 60, e % 60), 'user': p['user'], 'uname': p['user'], 'ruser': p['user'], 'exe': p.get('exe', '-')}.get(name, p['cmd'])
 
 
@@ -501,6 +511,8 @@ def ps(sh, args, io):
     long = [a for a in words if a[:2] == '--']
     flags = ''.join(a.lstrip('-') for a in words if a[:2] != '--' and not re.fullmatch(r'[\d,]+', a))
     rows, now = list(sh.everyone().values()), sh.now()
+    # Words without "-" (ps aux) are the old way. "-x" too: ps reads the line again in the old way
+    old = bool(re.fullmatch(r'[a-zA-Z]+', words[0] if words else '')) or 'x' in ''.join(a for a in words if re.fullmatch(r'-[a-zA-Z]+', a))
     cut_ = (lambda x: x[:sh.width]) if sh.tty and sh.width and io.o is sh.normal and 'w' not in flags else (lambda x: x)
     sort = next((a.split('=', 1)[1] for a in long if a.startswith('--sort=')), '')
     pick = {a: words[i + 1] for i, a in enumerate(words[:-1]) if a in ('-p', 'p', '-C', '-u', '-U', '-o', '-eo', '-axo', 'axo', '-ao', '-Ao', 'o', '--pid', '--ppid', '-efo', '-aeo')}
@@ -514,6 +526,8 @@ def ps(sh, args, io):
         rows = [p for p in rows if short(p['cmd']) == pick['-C'][:15]]
     if '-u' in pick or '-U' in pick:
         rows = [p for p in rows if p['user'][:8] == (pick.get('-u') or pick.get('-U'))[:8]]
+    if old and not ids and not {'-C', '-u', '-U'} & set(pick):
+        rows = [p for p in rows if ('a' in flags or p['user'] == sh.user) and ('x' in flags or p['tty'] != '?')]       # a: other people too, x: also without a terminal
     form = next((v for k, v in pick.items() if k.endswith('o')), None) or next((a.split('=', 1)[1] for a in long if a.startswith('--format=')), None)
     if form:
         names = [(n.split('=')[0].split(':')[0].lower(), n.split('=')[1] if '=' in n else None) for n in re.split(r'[, ]+', form) if n][:15]
@@ -527,25 +541,22 @@ def ps(sh, args, io):
     head = '--no-headers' not in long and 'h' not in flags
     if 'u' in flags and not any(a.startswith('-') and 'e' in a for a in words) and '-u' not in pick:
         io.out('USER         PID %CPU %MEM    VSZ   RSS TTY      STAT START   TIME COMMAND\n' if head else '')
-        for p in rows if 'x' in flags or 'a' in flags or ids else [p for p in rows if p.get('own') and p['tty'] != '?']:
-            if 'x' not in flags and p['tty'] == '?':
-                continue
+        for p in rows if old or ids else [p for p in rows if p.get('own') and p['tty'] != '?']:
             t = used(p, now)
             io.out(cut_('%-8s %7d %4s %4s %6d %5d %-8s %-4s %5s %6s %s' % (name8(p['user']), p['pid'], p['cpu'] if p['cpu'] < 100 else int(p['cpu']), p['mem'], p['vsz'], p['rss'], p['tty'], p['stat'], day(p['t'], now), '%d:%02d' % (t // 60, t % 60), tree(sh, p, rows, 'f' in flags) + p['cmd'])) + '\n')
         return 0
-    everyone = 'e' in flags or 'A' in flags or 'x' in flags or ids or pick
+    everyone = 'e' in flags or 'A' in flags or old or ids or pick
     rows = rows if everyone else [p for p in rows if p.get('own') and p['tty'] != '?'] if sh.tty else rows[-2:]
-    full = 'f' in flags
-    io.out(('UID          PID    PPID  C STIME TTY          TIME CMD\n' if full else '    PID TTY      STAT   TIME COMMAND\n' if 'x' in flags and '-' not in ''.join(words)[:1] else '    PID TTY          TIME CMD\n') if head else '')
+    full = 'f' in flags and not old
+    io.out(('UID          PID    PPID  C STIME TTY          TIME CMD\n' if full else '    PID TTY      STAT   TIME COMMAND\n' if old else '    PID TTY          TIME CMD\n') if head else '')
     for p in rows:
         t = used(p, now)
-        clock = '%02d:%02d:%02d' % (t // 3600, t % 3600 // 60, t % 60)
         if full:
-            io.out(cut_('%-8s %7d %7d %2d %5s %-8s %s %s' % (name8(p['user']), p['pid'], p['ppid'], min(99, p['cpu']), day(p['t'], now), p['tty'], clock, p['cmd'])) + '\n')
-        elif 'x' in flags and '-' not in ''.join(words)[:1]:
-            io.out(cut_('%7d %-8s %-4s %6s %s' % (p['pid'], p['tty'], p['stat'], '%d:%02d' % (t // 60, t % 60), p['cmd'])) + '\n')
+            io.out(cut_('%-8s %7d %7d %2d %5s %-8s %s %s' % (name8(p['user']), p['pid'], p['ppid'], min(99, p['cpu']), day(p['t'], now), p['tty'], clock(t), p['cmd'])) + '\n')
+        elif old:
+            io.out(cut_('%7d %-8s %-4s %6s %s' % (p['pid'], p['tty'], p['stat'], '%d:%02d' % (t // 60, t % 60), tree(sh, p, rows, 'f' in flags) + p['cmd'])) + '\n')
         else:
-            io.out('%7d %-8s %s %s\n' % (p['pid'], p['tty'], clock, short(p['cmd'])))
+            io.out('%7d %-8s %s %s\n' % (p['pid'], p['tty'], clock(t), short(p['cmd'])))
 
 
 def name8(user):
@@ -586,7 +597,7 @@ def top_page(sh, height=40, width=0):
     for p in rows[:max(1, height - 7)]:
         t = used(p, now)
         cpu = round(p['cpu'] * (1 + (hash_(p['pid'], now) - .5) / 30), 1)
-        lines.append('%7d %-8s %3s %3s %7s %6s %6s %s %5s %5s %6d:%02d.%02d %s' % (p['pid'], name8(p['user']), 'rt' if 'migration' in p['cmd'] else 20 if '<' not in p['stat'] else 0, -20 if '<' in p['stat'] else 0, size(p['vsz']), size(p['rss']), size(p['rss'] // 3), p['stat'][:1], cpu if cpu < 1000 else int(cpu), p['mem'], t // 60, t % 60, int(now * 100) % 100, short(p['cmd'])))
+        lines.append('%7d %-8s %3s %3s %7s %6s %6s %s %5s %5s %9s %s' % (p['pid'], name8(p['user']), 'rt' if 'migration' in p['cmd'] else 20 if '<' not in p['stat'] else 0, -20 if '<' in p['stat'] else 0, size(p['vsz']), size(p['rss']), size(p['rss'] // 3), p['stat'][:1], cpu if cpu < 1000 else int(cpu), p['mem'], clock_top(t, int(now * 100) % 100), short(p['cmd'])))
     return [l[:width] if width else l for l in lines]
 
 
@@ -624,6 +635,36 @@ def pgrep(sh, args, io):
     else:
         io.out(''.join('%d%s\n' % (p['pid'], ' ' + (p['cmd'] if 'a' in flags else short(p['cmd'])) if 'a' in flags or 'l' in flags else '') for p in rows))
     return 0 if rows else 1
+
+
+PWDX = '\nUsage:\n pwdx [options] pid...\n\nOptions:\n -h, --help     display this help and exit\n -V, --version  output version information and exit\n\nFor more details see pwdx(1).\n'
+
+
+@program('pwdx')
+def pwdx(sh, args, io):
+    """In which folder does a program run? People ask this about a strange process."""
+    if len(args) < 2 or args[1] in ('-h', '--help'):
+        (io.out if len(args) > 1 else io.err)(PWDX)
+        return int(len(args) < 2)
+    if args[1] in ('-V', '--version'):
+        io.out('pwdx from procps-ng %s\n' % {'ubuntu20': '3.3.16', 'rocky8': '3.3.15'}.get(sh.world.system.id, '3.3.17'))
+        return 0
+    bad = 0
+    for name in args[1:]:
+        m = re.fullmatch(r'(?:/proc/)?(\d{1,9})/?', name)
+        if not m:
+            io.err('pwdx: invalid process id: %s\n' % name)
+            return 1
+        p = sh.process(int(m[1]))
+        if not p:
+            io.err('%s: No such process\n' % name)
+        elif sh.uid not in (0, sh.world.users.get(p['user'], (0, '/'))[0]):
+            io.err('%s: Permission denied\n' % name)
+        else:
+            io.out('%s: %s\n' % (name, works_in(sh, p, p['cmd'])))
+            continue
+        bad = 1
+    return bad
 
 
 SIGNALS = 'HUP INT QUIT ILL TRAP ABRT BUS FPE KILL USR1 SEGV USR2 PIPE ALRM TERM STKFLT CHLD CONT STOP TSTP TTIN TTOU URG XCPU XFSZ VTALRM PROF WINCH IO PWR SYS'

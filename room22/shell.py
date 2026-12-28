@@ -752,8 +752,10 @@ class Shell:
 
     # --- calling a command -----------------------------------------------
     def prefix(self):
+        if self.name in ('sh', 'dash') and self.world.system.family == 'debian':
+            return self.name + ': 1'
         if self.name in ('bash', '-bash', 'sh'):
-            return 'sh: 1' if self.name == 'sh' and self.world.system.family == 'debian' else 'bash: line 1' if not self.tty and self.world.system.bash >= '5.1' else self.name
+            return self.name + ': line 1' if (self.level or not self.tty) and self.world.system.bash >= '5.1' else self.name
         return self.name + ': line 1'
 
     def call(self, args, io):
@@ -783,7 +785,7 @@ class Shell:
         if node is None:
             self.event('unknown', name=name[:80])
             from .packages import hint
-            io.err(hint(self, name) or '%s: %s: %s\n' % (self.prefix(), name, 'No such file or directory' if '/' in name else 'not found' if self.prefix() == 'sh: 1' else 'command not found'))
+            io.err(hint(self, name) or '%s: %s: %s\n' % (self.prefix(), name, 'not found' if self.prefix()[-3:] == ': 1' else 'No such file or directory' if '/' in name else 'command not found'))
             return 127
         if node.kind == 'd':
             io.err('%s: %s: Is a directory\n' % (self.prefix(), name))

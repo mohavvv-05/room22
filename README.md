@@ -107,7 +107,7 @@ attacker ──> systemd ──> front door ──────> pipe ──> sto
 `tests/probe.py` plays an attacker who already controls the program. It tries 67 ways out of the two rooms, and all of them are closed. While I built version 1 it found three real holes: the front door could be reset and used to call out, TCP Fast Open could do the same, and the program could talk to D-Bus.
 
 ```bash
-tests/run.sh       # 32 tests, two to three minutes
+tests/run.sh       # 36 tests, two to three minutes
 tests/escape.sh    # the ways out, needs sudo and systemd
 ```
 
