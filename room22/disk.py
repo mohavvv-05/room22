@@ -9,41 +9,12 @@ their own Layer, a thin sheet on top of the shared disk.
 import posixpath
 import time
 
+from .living import process_file, process_names
+from .node import DiskError, Node                         # noqa: F401
+
 MAX_NODES = 400              # files one visitor may create or change
 MAX_BYTES = 512 * 1024       # bytes one visitor may write in total
-
-
-class DiskError(Exception):
-    """An error with the same words a real Linux would use."""
-
-
-class Node:
-    __slots__ = ('kind', 'mode', 'uid', 'gid', 'mtime', 'data', 'size', 'cmd', 'tag')
-
-    def __init__(self, kind='f', data='', mode=None, uid=0, gid=0, mtime=0, size=None, cmd=None, tag=None):
-        self.kind = kind                 # f file, d folder, l link, c device
-        self.mode = mode if mode is not None else {'d': 0o755, 'l': 0o777}.get(kind, 0o644)
-        self.uid, self.gid, self.mtime = uid, gid, mtime
-        self.data = data                 # text, or a function that makes the text
-        self.size = size                 # size to show when it is not len(data)
-        self.cmd = cmd                   # name of the fake command behind a program
-        self.tag = tag                   # 'bait', 'elf' (a fake download)...
-
-    def text(self):
-        return self.data() if callable(self.data) else self.data
-
-    def length(self):
-        if self.size is not None:
-            return self.size
-        if self.kind == 'd':
-            return 4096
-        return 0 if callable(self.data) else len(self.data.encode('utf-8', 'surrogateescape'))
-
-    def copy(self):
-        n = Node.__new__(Node)
-        for k in Node.__slots__:
-            setattr(n, k, getattr(self, k))
-        return n
+NOTHING = Node()
 
 
 class Disk:
@@ -52,6 +23,7 @@ class Disk:
     def __init__(self):
         self.nodes = {'/': Node('d')}
         self.names = {'/': set()}
+        self.inside = {}                 # folder -> how many folders are in it, when somebody asked
 
     def add(self, path, node):
         parent, name = posixpath.split(path)
@@ -63,21 +35,45 @@ class Disk:
             self.names.setdefault(path, set())
 
 
-class Layer:
-    """What one visitor sees: the shared disk plus their own changes."""
+class Purse:
+    """What one visitor may still use, on all machines together."""
 
-    def __init__(self, disk):
-        self.disk = disk
+    def __init__(self):
+        self.nodes = self.bytes = 0
+        self.spent, self.at = 0.0, 0.0   # processor time, given back slowly
+
+
+class Layer:
+    """What one visitor sees on one machine: the shared disk plus their own changes."""
+
+    def __init__(self, disk, purse=None):
+        self.disk, self.purse = disk, purse or Purse()
         self.mine = {}                   # path -> Node, or None when deleted
-        self.used = 0
+        self.added = {}                  # folder -> the names they touched in it
         self.dead = set()                # processes they killed
-        self.touched = time.time()
+        self.born = []                   # programs they started
+        self.stopped, self.again = set(), {}     # services they stopped, services they restarted: unit -> (pid, time)
+        self.extra, self.gone = {}, set()        # packages they installed or removed
+        self.sql = {}                    # what they changed in the databases
+        self.boxes = {}                  # containers they stopped or removed
+        self.logins, self.sudo = [], []  # lines for auth.log
+        self.owner = None                # the administrator, when they are here too
+        self.last = {}                   # user -> (time, address) of the last login
+        self.pids = 0
+        self.boot = None                 # when they restarted the machine
+        self.servants = None, {}         # the system's processes, kept until something changes
+        self.shell = None                # who is looking now: /proc shows their processes
 
     # --- looking ---------------------------------------------------------
     def raw(self, path):
         if path in self.mine:
             return self.mine[path]
-        return self.disk.nodes.get(path)
+        node = self.disk.nodes.get(path)
+        if node is None and self.shell and path.startswith('/proc/'):
+            return process_file(self.shell, path)
+        if node is not None and node.tag == 'live':
+            node.mtime = node.data.last() if hasattr(node.data, 'last') else int(time.time())
+        return node
 
     def resolve(self, path, cwd='/', last=True):
         """Turn any path into a clean absolute one, following links."""
@@ -91,7 +87,7 @@ class Layer:
                 here += '/' + part
                 n = self.raw(here)
                 if n is not None and n.kind == 'l' and (last or i < len(parts) - 1):
-                    target = n.text()
+                    target = n.text(self.shell)
                     base = posixpath.dirname(here) or '/'
                     if not target.startswith('/'):
                         target = base.rstrip('/') + '/' + target
@@ -106,27 +102,51 @@ class Layer:
 
     def list(self, path):
         names = {n for n in self.disk.names.get(path, ()) if self.mine.get(join(path, n), 1) is not None}
-        prefix = path.rstrip('/') + '/'
-        for p, n in self.mine.items():
-            if n is not None and p.startswith(prefix) and '/' not in p[len(prefix):] and p != '/':
-                names.add(p[len(prefix):])
+        names.update(n for n in self.added.get(path, ()) if self.mine.get(join(path, n)) is not None)
+        if self.shell and path.startswith('/proc'):
+            names.update(process_names(self.shell, path))
         return sorted(names)
+
+    def folders(self, path):
+        """How many folders are in this one. "ls -l" shows it as the number of links."""
+        count = lambda get: sum((get(join(path, n)) or NOTHING).kind == 'd' for n in self.list(path)[:60])
+        if path in self.added:
+            return count(self.raw)
+        if path not in self.disk.inside:
+            self.disk.inside[path] = count(self.disk.nodes.get)
+        return self.disk.inside[path]
 
     # --- changing --------------------------------------------------------
     def _room(self, extra):
-        if len(self.mine) >= MAX_NODES or self.used + extra > MAX_BYTES:
+        if self.purse.nodes >= MAX_NODES or self.purse.bytes + extra > MAX_BYTES:
             raise DiskError('No space left on device')
+
+    def _set(self, path, node):
+        self.purse.nodes += path not in self.mine
+        self.mine[path] = node
+        if path != '/':
+            self.added.setdefault(posixpath.dirname(path), set()).add(posixpath.basename(path))
 
     def put(self, path, node):
         parent = self.raw(posixpath.dirname(path))
+        if path.startswith('/proc/'):
+            raise DiskError('Permission denied')
         if parent is None:
             raise DiskError('No such file or directory')
         if parent.kind != 'd':
             raise DiskError('Not a directory')
         size = len(node.data) if isinstance(node.data, str) else 0
         self._room(size)
-        self.used += size
-        self.mine[path] = node
+        self.purse.bytes += size
+        if self.shell and self.raw(path) is None:
+            self._now(posixpath.dirname(path), parent)
+        self._set(path, node)
+
+    def _now(self, folder, node):
+        """Something in this folder came or went: its time changes."""
+        node = node.copy()
+        node.mtime = time.time()
+        self._set(folder, node)
 
     def write(self, path, text, append=False, uid=0):
         old = self.raw(path)
@@ -135,9 +155,9 @@ class Layer:
         if old is not None and old.kind == 'c':
             return
         if append and old is not None:
-            text = old.text() + text
+            text = old.text(self.shell) + text
         node = old.copy() if old is not None else Node('f', uid=uid, gid=uid)
-        node.data, node.size, node.cmd, node.tag = text, None, None, None
+        node.data, node.size, node.cmd, node.tag, node.sums, node.pack = text, None, None, None, None, None
         node.mtime = time.time()
         self.put(path, node)
 
@@ -146,19 +166,41 @@ class Layer:
         for k, v in what.items():
             setattr(node, k, v)
         self._room(0)
-        self.mine[path] = node
+        self._set(path, node)
 
     def remove(self, path):
         if path == '/':
             raise DiskError('Operation not permitted')
         for name in self.list(path):
             self.remove(join(path, name))
+        parent = posixpath.dirname(path)
+        if self.shell and self.raw(parent) is not None and not path.startswith('/proc/'):
+            self._now(parent, self.raw(parent))
         if path in self.disk.nodes:
             if path not in self.mine:
                 self._room(0)
-            self.mine[path] = None
+            self._set(path, None)
         else:
             self.mine.pop(path, None)
+            self.added.get(posixpath.dirname(path), set()).discard(posixpath.basename(path))
+
+
+class Guest:
+    """One visitor: an address, and what it did on each machine."""
+
+    def __init__(self, company, ip):
+        self.co, self.ip = company, ip
+        self.layers, self.purse, self.touched = {}, Purse(), time.time()
+        self.hosts = set()               # machines whose key they accepted
+        self.person = None               # True when a person types, False for a program
+        self.passwords = {}              # (machine, user) -> the password that let them in
+
+    def layer(self, world):
+        self.touched = time.time()
+        name = world.role if not world.box else world.box['name']
+        if name not in self.layers:
+            self.layers[name] = Layer(world.disk, self.purse)
+        return self.layers[name]
 
 
 def join(folder, name):

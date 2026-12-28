@@ -1,3 +1,0 @@
-{"version": 2, "width": 80, "height": 24, "timestamp": 1798414211, "room22": {"id": "fdf319eab4", "ip": "127.0.0.1", "user": "root", "password": "123456", "client": "SSH-2.0-AsyncSSH_2.25.0", "hassh": "1ad792c147a8e901fde5b196a3f702ec"}}
-[0.094, "m", "uname -s -v -n -r -m"]
-[0.098, "o", "Linux store-05 5.4.0-216-generic #236-Ubuntu SMP Fri Apr 11 19:53:21 UTC 2025 x86_64\n"]

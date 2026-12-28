@@ -59,6 +59,21 @@ class Visits(unittest.IsolatedAsyncioTestCase):
             self.assertIn(text, (await c.run('cat ~/.ssh/authorized_keys')).stdout)
             c.close()
 
+    async def test_key_left_by_sftp(self):
+        """The same, but the key comes as a file."""
+        async with Lab() as lab:
+            key = asyncssh.generate_private_key('ssh-ed25519')
+            c = await lab.login()
+            async with c.start_sftp_client() as sftp:
+                await sftp.makedirs('/root/.ssh', exist_ok=True)
+                async with sftp.open('/root/.ssh/authorized_keys', 'a') as f:
+                    await f.write(key.export_public_key('openssh').decode())
+            c.close()
+            c = await lab.connect(password=None, client_keys=[key])
+            self.assertEqual((await c.run('id -u')).stdout, '0\n')
+            c.close()
+            self.assertEqual(len(lab.events('key')), 1)
+
     async def test_strange_password_never_works(self):
         """Attackers test for traps with a random password."""
         async with Lab() as lab:
@@ -91,7 +106,7 @@ class Visits(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(out['who'], '')
             self.assertIn('@notty', out['ps aux'])
             async with c.create_process(term_type='xterm') as p:
-                p.stdin.write('w\nwho\nlast\nexit\n')
+                p.stdin.write('w\nwho\nlast -5\nexit\n')
                 text = await asyncio.wait_for(p.stdout.read(), 15)
             self.assertIn('1 user,', text)
             self.assertGreaterEqual(text.count(me[0]), 3)

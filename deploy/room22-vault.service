@@ -1,0 +1,56 @@
+# The storage program. It never talks with a visitor: it reads lines from a
+# pipe and writes them in its own folder. Nobody else can read that folder.
+[Unit]
+Description=Room 22 storage
+Requires=room22-line.socket
+
+[Service]
+ExecStartPre=/opt/room22/.venv/bin/python -m room22 store init
+ExecStart=/opt/room22/.venv/bin/python -m room22 store
+WorkingDirectory=/opt/room22
+Environment=PYTHONDONTWRITEBYTECODE=1 HOME=/nonexistent
+StateDirectory=room22
+StateDirectoryMode=0700
+UMask=0077
+Restart=always
+RestartSec=2
+
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+SystemCallFilter=@system-service @sandbox
+SystemCallFilter=~@network-io io_uring_setup io_uring_enter io_uring_register @privileged @resources @mount @debug
+SystemCallErrorNumber=EPERM
+# What an attacker brought can be kept here, so nothing here may ever run.
+NoExecPaths=/
+ExecPaths=/usr/bin/python3.14 /usr/lib /opt/room22/.venv
+DynamicUser=yes
+PrivateUsers=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateIPC=yes
+ProtectProc=invisible
+ProcSubset=pid
+InaccessiblePaths=-/var/www -/var/log -/etc/ssh -/etc/nginx -/etc/cloudflared -/root
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+MemoryMax=96M
+MemorySwapMax=32M
+CPUQuota=20%
+TasksMax=4
+LimitNOFILE=64
+LimitCORE=0

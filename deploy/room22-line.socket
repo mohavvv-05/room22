@@ -1,0 +1,14 @@
+# The pipe from the front door to the storage program. One way only.
+[Unit]
+Description=Room 22 pipe to the storage
+
+[Socket]
+ListenFIFO=/run/room22/line
+SocketMode=0600
+DirectoryMode=0700
+PipeSize=1M
+RemoveOnStop=yes
+Service=room22-vault.service
+
+[Install]
+WantedBy=sockets.target

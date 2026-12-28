@@ -1,0 +1,636 @@
+"""The room: what visitors share, and one visitor sitting at the fake shell.
+
+A person and a program are treated the same way, but we watch how the keys
+arrive. A person gets more time, because they are the interesting ones.
+"""
+import asyncio
+import codecs
+import collections
+import functools
+import hashlib
+import hmac
+import logging
+import re
+import time
+
+import asyncssh
+
+from .apps import Ask, Key, Rest, Stop, Sub
+from .own import past
+from .disk import Guest
+from .greet import greeting, owner_comes_home
+from .keyboard import Editor, Rhythm, complete, next_key
+from .parse import Incomplete, ShellSyntax
+from .shell import MAX_WAIT, HangUp, Leave, SessionOver, Shell, finished
+from .transfer import Drop, TooMuch, scp, sftp
+
+DEFAULTS = {
+    'listen': '127.0.0.1', 'port': 2222,
+    'front': 'files',                        # the machine visitors enter: files, web or db
+    'max_visits': 60, 'max_per_ip': 6,       # people inside at the same time
+    'idle': 120, 'longest': 900,             # seconds, for a program
+    'idle_person': 600, 'longest_person': 3600,
+    'max_commands': 1000,
+    'public_ip': None, 'public_owner': None,             # what "curl ifconfig.me" answers; hidden in recordings
+    'owner_visits': True,                    # an administrator logs in when a person stays long
+    'never_let_in': [],                      # your own addresses
+    'keep_samples': False,                   # keep the files attackers bring (always: size and hashes)
+    # for the storage program (vault.py)
+    'events_per_day': 40 << 20, 'casts_per_day': 60 << 20, 'keep_days': 60, 'sample_size': 8 << 20, 'samples_per_day': 64 << 20, 'samples_total': 256 << 20,
+}
+COMMON = re.compile(r'pass|admin|root|user|test|qwer|asdf|zxc|abc|1234?|111|000|ubuntu|debian|linux|server|welcome|login|changeme|'
+                    r'letmein|deploy|backup|oracle|guest|hello|love|secret|master|20[12]\d|p@ss|zaq', re.I)
+NEEDS_STDIN = re.compile(r'(^|[;&|(]\s*)\s*(sudo\s+)?(cat\s*($|>|\||-)|(ba|da)?sh\s*($|-s)|tee|dd\b(?!.*\bif=)|base64\s+-d|tar\s.*-|(ch)?passwd|crontab\s+-\s*$|read\b|gunzip|gzip\s+-d)')
+KEY = re.compile(r'((?:ssh|ecdsa|sk)-[\w@.\-]{3,60})\s+(AAAA[0-9A-Za-z+/=]{20,2000})[ \t]*([^\s"\']{0,80})')
+LETTERS = re.compile(r'[^\x00-\x1f\x7f]+')
+TO_SHELL = 256 * 1024                        # characters of an upload a command can read
+OWNER_AFTER = 240, 12                        # seconds and commands before the administrator comes
+
+
+class Gone(Exception):
+    """The visit is over. The text says why."""
+
+
+class Room:
+    """Everything the visitors share."""
+
+    def __init__(self, company, line, settings):
+        self.co, self.line, self.set = company, line, settings
+        self.inside, self.per_ip = 0, {}
+        self.tries, self.welcome = {}, {}        # ip -> attempts, ip -> {user: the password that works}
+        self.guests, self.planted, self.told = {}, {}, set()
+        self.shelf = collections.deque()         # whole uploaded files, the oldest first
+        self.received = [0, 0]                   # day, bytes uploaded by everybody
+        self.age = time.time()
+
+    @property
+    def front(self):
+        """Rebuilt once a day, so last night's backup is really from last night."""
+        if time.time() - self.age > 86400:
+            self.co.fresh()
+            self.guests.clear()
+            self.age = time.time()
+        return self.co.machine(self.co.front)
+
+    def guest(self, ip):
+        """The same visitor finds their own files again when they return."""
+        front = self.front
+        now = time.time()
+        for old in [k for k, g in self.guests.items() if now - g.touched > 86400]:
+            del self.guests[old]
+        while len(self.guests) >= 48:
+            del self.guests[min(self.guests, key=lambda k: self.guests[k].touched)]
+        guest = self.guests.setdefault(ip, Guest(self.co, ip))
+        guest.layer(front)
+        return guest
+
+    def is_down(self, ip):
+        """They restarted the machine a moment ago: it does not answer yet."""
+        guest = self.guests.get(ip)
+        layer = guest and guest.layers.get(self.co.front)
+        return bool(layer and layer.boot and layer.boot > time.time())
+
+    def lets_in(self, ip, user, password):
+        """Weak passwords work after a few tries, like on a badly kept server.
+
+        If any password worked at once, attackers would know it is a trap.
+        """
+        known = self.welcome.get(ip, {})
+        if user in known:                        # a real user has one password, not many
+            return known[user] == password
+        if self.co.password_opens(self.co.front, user, password, ip):
+            return True                          # they found it inside
+        if len(self.tries) > 20000:
+            self.tries.clear()
+        self.tries[ip] = self.tries.get(ip, 0) + 1
+        need = 1 + hmac.new(self.co.seed.encode(), ip.encode(), hashlib.sha256).digest()[0] % 3
+        users = self.front.users
+        real = user in users and users[user][1].startswith(('/root', '/home/'))
+        weak = 0 < len(password) <= 24 and (password == user or len(password) <= 6 or bool(COMMON.search(password)))
+        if not (real and weak and self.tries[ip] >= need):
+            return False
+        if len(self.welcome) > 5000:
+            self.welcome.clear()
+        self.welcome.setdefault(ip, {})[user] = password
+        return True
+
+    def passed_on(self, visit, user, password):
+        """Every visitor reads other passwords in our files. When one of them
+        comes from a new address, somebody gave it away, or sold it."""
+        made = self.co.came_from(password)
+        if made and made[1] != visit.ip and len(self.told) < 5000 and (password, visit.ip) not in self.told:
+            self.told.add((password, visit.ip))
+            visit.event('shared', user=user[:64], what=made[0], first=made[1])
+
+    def remember_login(self, ip, user, how, ok):
+        """The visitor finds their own attempts in our auth.log, like on a real server."""
+        guest = self.guests.get(ip)
+        if ok and guest is None:
+            guest = self.guest(ip)
+            wrong = min(self.tries.get(ip, 1) - 1, 5)
+            guest.layer(self.front).logins += [(time.time() - 3 * (wrong - i), ip, user[:32], how, False) for i in range(wrong)]
+        if guest:
+            logins = guest.layer(self.front).logins
+            logins.append((time.time(), ip, user[:32], how, ok))
+            del logins[:-60]
+
+    def notice_keys(self, visit, text):
+        """An attacker leaves their own key to come back later. That key will work."""
+        for kind, blob, note in KEY.findall(text)[:5]:
+            if len(self.planted) < 500:
+                self.planted[blob] = visit.ip
+            visit.event('key', kind=kind, print=hashlib.sha256(blob.encode()).hexdigest()[:32], note=note)
+
+    def warm_up(self):
+        """Do everything once, so that no module and no file is missing after the lock."""
+        import encodings.idna, encodings.latin_1, encodings.unicode_escape, linecache, stringprep, traceback, unicodedata   # noqa: E401,F401
+        for role in self.co.facts:
+            self.co.machine(role)
+        guest = Guest(self.co, '192.0.2.9')
+        for role in self.co.facts:
+            w = self.co.machine(role)
+            sh = Shell(w, guest.layer(w), 'root', lambda kind, /, **data: None, True, ('192.0.2.9', 40000), guest)
+            for line in ('id; ps aux; ls -la /etc | sort | head -3; python3 -c "print(1)"; echo x | base64 | md5sum; systemctl status cron; mysql -e "show tables"; diff /etc/hosts /etc/passwd',
+                         'find / -name "*.conf"; tar czf /tmp/a.tgz /etc; curl http://192.0.2.7/x; top -bn1; dpkg -l; rpm -qa; docker ps; apt list; date; cal; nope'):
+                try:
+                    sh.run(line)
+                except (SessionOver, HangUp, Leave):
+                    pass
+
+
+def to_bytes(text):
+    try:
+        return text.encode('utf-8', 'surrogateescape')
+    except UnicodeEncodeError:
+        return text.encode('utf-8', 'replace')
+
+
+def recall(line, before):
+    """!!, !$, !5 and !ssh: old commands, like bash. None when there is no such command."""
+    if '!' not in line or "'" in line:
+        return line
+    lost = []
+
+    def one(m):
+        w = m[1]
+        found = before[-1] if w == '!' and before else before[-1].split()[-1] if w == '$' and before and before[-1].split() else before[int(w) - 1] if w.isdigit() and 0 < int(w) <= len(before) else \
+            before[int(w)] if w[:1] == '-' and int(w) >= -len(before) else next((b for b in reversed(before) if b.startswith(w)), None) if w[0].isalpha() else None
+        if found is None:
+            lost.append('!' + w)
+        return found or ''
+    out = re.sub(r'(?<![\\\[$])!(!|\$|-?\d{1,4}|[a-zA-Z][\w./-]*)', one, line)
+    return line if out == line else (lost[0], None) if lost else out
+
+
+def one_line(text):
+    """A loop typed on five lines is one line in the history, like in bash."""
+    if '\n' not in text or '<<' in text or text.count("'") % 2 or text.count('"') % 2:
+        return text
+    lines = [l.strip() for l in text.split('\n') if l.strip()]
+    return ''.join(l + (' ' if re.search(r'(^|[\s;])(do|then|else|in)$|[|&{(\\;]$', l) else '; ') for l in lines[:-1]) + lines[-1] if lines else text
+
+
+class Session:
+    """One visitor sitting at the fake shell."""
+
+    def __init__(self, room, process):
+        self.room, self.p = room, process
+        conn = process.channel.get_connection()
+        self.visit = conn.get_extra_info('visit')
+        self.guest = room.guest(self.visit.ip)
+        self.tty = process.term_type is not None              # some clients send an empty name
+        w = room.front
+        self.sh = Shell(w, self.guest.layer(w), self.visit.user or 'root', self.note, self.tty, conn.get_extra_info('peername')[:2], self.guest)
+        self.home = self.sh
+        self.editor, self.rhythm = Editor(), Rhythm()
+        self.typed, self.at, self.eof = '', 0, False
+        self.decoder = codecs.getincrementaldecoder('utf-8')('surrogateescape')
+        self.began = time.time()
+
+    # --- what happened ---------------------------------------------------------
+    def note(self, kind, /, **data):
+        sh = self.sh
+        if sh.world is not self.home.world:
+            data['on'] = sh.world.label
+        self.visit.event(kind, **data)
+        if kind == 'write' and 'authorized_keys' in data['path']:
+            self.room.notice_keys(self.visit, data['text'])
+        if kind == 'password' and data['new'] and data['user'] in sh.world.users:
+            if sh.world is self.home.world:
+                self.room.welcome.setdefault(self.visit.ip, {})[data['user']] = data['new']
+            self.guest.passwords[(sh.world.role, data['user'])] = data['new']
+
+    def judge(self):
+        """Person or program? The first certain answer counts."""
+        if self.visit.person is None:
+            person, why = self.rhythm.verdict(self.editor.used)
+            if person is not None:
+                self.visit.person = self.guest.person = person
+                self.visit.event('person', yes=person, why=why)
+
+    def left(self):
+        """Seconds this visit may still take."""
+        return self.began + self.room.set['longest_person' if self.visit.person else 'longest'] - time.time()
+
+    # --- keys and screen ---------------------------------------------------------
+    async def show(self, text, fd=1):
+        if not text:
+            return
+        self.visit.frame('o', text)
+        data = to_bytes(text)
+        if self.tty:
+            data = re.sub(rb'(?<!\r)\n', b'\r\n', data)
+        await self.send(data, self.p.stderr if fd == 2 and not self.tty else self.p.stdout)
+
+    async def send(self, data, stream=None):
+        stream = stream or self.p.stdout
+        try:
+            stream.write(data)
+            await asyncio.wait_for(stream.drain(), 30)
+        except (OSError, TimeoutError):
+            raise Gone('hung up') from None
+
+    async def more(self, seconds):
+        """Wait for new keys. False when nothing came in time."""
+        try:
+            data = await asyncio.wait_for(self.p.stdin.read(32768), max(.001, seconds))
+        except TimeoutError:
+            return False
+        except asyncssh.TerminalSizeChanged as e:
+            self.size(e.width, e.height)
+            return True
+        except asyncssh.BreakReceived:
+            data = b'\x03'
+        except asyncssh.SignalReceived as e:
+            if e.signal != 'INT':
+                raise Gone('left') from None
+            data = b'\x03'
+        if not data:
+            self.eof = True
+            return True
+        new = self.decoder.decode(data)
+        self.rhythm.note(new, time.monotonic())
+        self.typed, self.at = self.typed[self.at:] + new, 0
+        if len(self.typed) > 1 << 20:
+            raise Gone('limit')
+        return True
+
+    def size(self, width=None, height=None):
+        """The window of their terminal."""
+        width, height = min(max(width or 80, 40), 300), min(max(height or 24, 12), 120)
+        self.editor.width = width
+        sh = self.sh
+        sh.width, sh.height = width, height
+        return width, height
+
+    async def key(self, seconds=None):
+        """The next key. '' when nothing came in time, None when they are gone."""
+        idle = self.room.set['idle_person' if self.visit.person else 'idle']
+        end = time.monotonic() + (idle if seconds is None else seconds)
+        while True:
+            if self.at < len(self.typed):
+                key, self.at = next_key(self.typed, self.at)
+                if key is None:                              # half of an arrow key: the rest comes at once
+                    if not await self.more(.06):
+                        self.at += 1
+                        return 'escape'
+                elif key:
+                    return key
+                continue
+            if self.eof:
+                return None
+            wait = min(end - time.monotonic(), self.left())
+            if self.left() <= 0:
+                raise Gone('time')
+            if wait <= 0:
+                if seconds is None:
+                    raise Gone('idle')
+                return ''
+            await self.more(wait)
+
+    async def rest(self, seconds):
+        """Do nothing for a while. True when they press Ctrl+C."""
+        end = time.monotonic() + seconds
+        while True:
+            i = self.typed.find('\x03', self.at)
+            if i >= 0:
+                self.at = i + 1
+                return True
+            wait = min(end - time.monotonic(), self.left())
+            if wait <= 0:
+                if self.left() <= 0:
+                    raise Gone('time')
+                return False
+            if self.eof:
+                if self.tty:
+                    raise Gone('hung up')
+                await asyncio.sleep(wait)
+                return False
+            await self.more(wait)
+
+    async def ask(self, q):
+        """Let them write one line. None for Ctrl+D, Stop for Ctrl+C."""
+        if not self.tty:
+            return await self.plain_line()
+        ed = self.editor
+        await self.show(ed.start(q.prompt, q.history, q.complete, q.hidden))
+        while True:
+            run = LETTERS.match(self.typed, self.at) if ed.plain() else None
+            if run and len(run[0]) > 1:                      # many letters at once: a program, or a paste
+                self.at = run.end()
+                await self.show(ed.put(run[0]))
+                continue
+            key = await self.key()
+            if key is None:
+                return None
+            with self.sh.limit():
+                out, done = ed.feed(key)
+            await self.show(out)
+            if done:
+                self.judge()
+                if done[0] == 'break':
+                    raise Stop
+                return done[1] if done[0] == 'line' else None
+
+    async def plain_line(self):
+        """Without a terminal nothing is shown: we only cut the text into lines."""
+        while True:
+            i = self.typed.find('\n', self.at)
+            if i >= 0:
+                line, self.at = self.typed[self.at:i], i + 1
+                return line.rstrip('\r')
+            if self.eof:
+                line, self.at = self.typed[self.at:], len(self.typed)
+                return line or None
+            if self.left() <= 0:
+                raise Gone('time')
+            if not await self.more(min(self.room.set['idle'], self.left())):
+                raise Gone('idle')
+
+    # --- programs that use the keyboard --------------------------------------------
+    async def play(self, program, sh):
+        """See apps.py: do what the program asks, until it ends."""
+        answer, stop = None, False
+        try:
+            while True:
+                try:
+                    with sh.limit():
+                        step = program.throw(Stop()) if stop else program.send(answer)
+                except StopIteration as e:
+                    return e.value or 0
+                except Stop:
+                    return 130
+                answer, stop = None, False
+                if isinstance(step, str):
+                    await self.show(step)
+                elif isinstance(step, Ask):
+                    try:
+                        answer = await self.ask(step)
+                    except Stop:
+                        stop = True
+                elif isinstance(step, Key):
+                    answer = await self.key(step.seconds)
+                elif isinstance(step, Rest):
+                    answer = await self.rest(step.seconds)
+                elif isinstance(step, Sub):
+                    answer = await self.live_in(step.shell)
+        finally:
+            program.close()
+
+    async def live_in(self, new):
+        """A shell inside the shell: su, ssh to another machine, docker exec."""
+        old, self.sh = self.sh, new
+        away = new.world is not old.world and not new.world.box
+        new.layer.shell = new
+        self.size(old.width, old.height)
+        try:
+            await self.keyboard(new)
+            if away:
+                await self.show('Connection to %s closed.\n' % new.called)
+            return new.status
+        except HangUp:
+            if not away:
+                raise
+            await self.show('Connection to %s closed by remote host.\nConnection to %s closed.\n' % (new.called, new.called))
+            return 255
+        finally:
+            self.sh, old.layer.shell = old, old
+            old.width, old.height = new.width, new.height
+
+    # --- lines -----------------------------------------------------------------------
+    async def flush(self, sh):
+        """Show what was printed, at the moment a real server would show it.
+        True when they press Ctrl+C in between."""
+        out, wait = sh.taken()
+        gone, short = 0.0, 1.0
+        if wait > MAX_WAIT and not self.visit.person:
+            short = MAX_WAIT / wait                          # a program does not get to sleep for an hour
+        bits, fd = [], 1
+        for f, text, t in out + [(0, '', wait)]:
+            if t - gone > .02 or f != fd:
+                await self.show(''.join(bits), fd)
+                bits = []
+                if t - gone > .02:
+                    if await self.rest((t - gone) * short):
+                        await self.show('^C\n' if self.tty else '')
+                        return True
+                    gone = t
+            bits.append(text)
+            fd = f or fd
+        return False
+
+    async def do(self, sh, line, stdin='', keys=False):
+        """Run one line and show the answer."""
+        v = self.visit
+        v.commands += 1
+        v.frame('m', line.strip()[:4000])
+        self.note('command', text=line.strip()[:4000], n=v.commands, **({'as': sh.user} if sh.user != (v.user or 'root') else {}))
+        if v.commands > self.room.set['max_commands']:
+            raise Gone('limit')
+        if self.left() <= 0:
+            raise Gone('time')
+        try:
+            for _ in sh.pieces(line, stdin, keys):
+                stopped = await self.flush(sh)
+                app, new, sh.app, sh.next = sh.app, sh.next, None, None
+                if stopped:
+                    sh.status = 130
+                    break
+                if app:
+                    sh.status = await self.play(app, sh)
+                if new:
+                    sh.status = await self.live_in(new)
+            await self.flush(sh)
+        except ShellSyntax as e:
+            sh.status = 2
+            await self.show('%s: %s\n' % ('bash: -c: line 0' if self.p.command else '-bash', e), 2)
+        except (Leave, HangUp):
+            await self.flush(sh)
+            raise
+        except SessionOver as e:
+            await self.flush(sh)
+            v.event('limit', why=str(e))
+            await self.show('-bash: fork: retry: Resource temporarily unavailable\n', 2)
+            await self.rest(.3)
+            raise Gone('limit') from None
+
+    async def keyboard(self, sh):
+        """Somebody types line by line."""
+        if self.tty and not sh.quiet:
+            await self.show(greeting(sh))
+        self.size(sh.width, sh.height)
+        waiting, bye = '', 'logout\n' if sh.name == '-bash' and not sh.world.box else 'exit\n' if not sh.world.box else ''
+        came, count = time.time(), 0
+        while True:
+            if self.visit.person and self.room.set['owner_visits'] and time.time() - came > OWNER_AFTER[0] and count >= OWNER_AFTER[1] and not sh.layer.owner and not sh.world.box:
+                await self.show(owner_comes_home(sh))
+            sh.steps = 0
+            try:
+                line = await self.ask(Ask('> ' if waiting else sh.prompt(), False, past(sh) + sh.history, functools.partial(complete, sh)))
+            except Stop:
+                waiting, sh.status = '', 130
+                continue
+            if line is None:
+                await self.show(bye if self.tty else '')
+                return
+            if not waiting and self.tty:
+                new = recall(line, past(sh) + sh.history)
+                if isinstance(new, tuple):
+                    await self.show('-bash: %s: event not found\n' % new[0])
+                    continue
+                if new != line:
+                    await self.show(new + '\n')
+                    line = new
+            waiting += line + '\n'
+            if len(waiting) > 65536:
+                raise Gone('limit')
+            if not waiting.strip():
+                waiting = ''
+                continue
+            if not finished(waiting) and not (self.eof and not self.tty):
+                continue
+            text, waiting = waiting.rstrip('\n'), ''
+            old = one_line(text)
+            if line[:1] != ' ' and (not sh.history or sh.history[-1] != old):
+                sh.history.append(old)
+                del sh.history[:-500]
+            count += 1
+            try:
+                await self.do(sh, text, keys=self.tty)
+            except Leave:
+                await self.show(bye if self.tty else '')
+                return
+            except Incomplete:
+                sh.status = 2
+
+    async def upload(self):
+        """cat > file: everything that comes in belongs to the command."""
+        command = self.p.command
+        name = re.search(r'(?:>\s*|\bof=|\btee\s+)([^\s;&|<>"\']+)', command)
+        drop = Drop(self.room, self.visit, name[1] if name else '', 'stdin')
+        while not self.eof:
+            try:
+                data = await asyncio.wait_for(self.p.stdin.read(32768), 3)
+            except (TimeoutError, asyncssh.TerminalSizeChanged):
+                break
+            except (asyncssh.BreakReceived, asyncssh.SignalReceived):
+                break
+            if not data:
+                self.eof = True
+            elif not drop.add(data):
+                break
+        return drop
+
+    async def single(self):
+        """ssh host "command": one line, then goodbye."""
+        stdin, drop = '', None
+        command = self.p.command
+        if NEEDS_STDIN.search(command) and not self.tty:
+            drop = await self.upload()
+            stdin = drop.sums.head[:TO_SHELL].decode('utf-8', 'surrogateescape')
+        try:
+            self.sh.last = True
+            await self.do(self.sh, command, stdin, keys=self.tty)
+        except Incomplete:
+            await self.show('bash: -c: line 1: syntax error: unexpected end of file\n', 2)
+            self.sh.status = 1
+        except Leave:
+            pass
+        finally:
+            if drop and drop.sums.size:
+                facts = drop.close()
+                for node in list(self.sh.layer.mine.values()):       # the file on the fake disk is this one
+                    if node is not None and node.kind == 'f' and node.data == stdin:
+                        node.size, node.sums, node.data = facts['size'], facts, stdin[:65536]
+
+    async def files(self):
+        """sftp and scp."""
+        idle = self.room.set['idle']
+
+        async def read(n):
+            if self.left() <= 0:
+                raise Gone('time')
+            while True:
+                try:
+                    return await asyncio.wait_for(self.p.stdin.readexactly(n), idle)
+                except TimeoutError:
+                    raise Gone('idle') from None
+                except asyncssh.TerminalSizeChanged:
+                    continue
+        if self.p.subsystem:
+            self.visit.event('subsystem', name='sftp')
+            await sftp(self.room, self.visit, self.sh, read, self.send)
+        else:
+            self.visit.commands += 1
+            self.visit.frame('m', self.p.command[:4000])
+            self.visit.event('command', text=self.p.command[:4000], n=self.visit.commands)
+            self.sh.status = await scp(self.room, self.visit, self.sh, self.p.command, read, self.send)
+
+
+async def enter(room, process):
+    """The door is open: this is one session of a visit."""
+    s = Session(room, process)
+    v = s.visit
+    v.sessions += 1
+    if v.sessions > 40:
+        process.exit(1)
+        return
+    if s.tty:
+        v.width, v.height = s.size(*process.term_size[:2])
+    try:
+        if process.subsystem or re.match(r'scp\s+(-\w+\s+)*-\w*[tf]\w*\s', process.command or ''):
+            await s.files()
+        elif process.command:
+            await s.single()
+        else:
+            await s.keyboard(s.sh)
+        v.why = 'left' if not process.command and not process.subsystem else 'done'
+    except Gone as e:
+        v.why = str(e)
+        if v.why == 'idle' and s.tty:
+            try:
+                await s.show('\x07timed out waiting for input: auto-logout\n')
+            except Gone:
+                pass
+    except HangUp as e:
+        v.why = str(e)
+        asyncio.get_running_loop().call_later(.2, process.channel.get_connection().abort)
+    except TooMuch as e:
+        v.why = str(e)
+        process.channel.get_connection().abort()
+    except SessionOver as e:
+        v.why = 'limit'
+        v.event('limit', why=str(e))
+    except asyncio.IncompleteReadError:
+        v.why = 'done'
+    except (ConnectionError, asyncssh.Error):
+        v.why = 'hung up'
+    except Exception as e:                                   # our own mistake: write it down, stay up
+        v.event('bug', what='%s: %s' % (type(e).__name__, str(e)[:200]))
+        logging.exception('visit %s', v.id)
+    finally:
+        s.judge()
+        try:
+            process.exit(s.home.status & 255)
+        except (OSError, asyncssh.Error):
+            pass

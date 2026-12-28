@@ -1,0 +1,7 @@
+{"version": 2, "width": 80, "height": 24, "timestamp": 1798435658, "room22": {"id": "283ab0ac40", "ip": "203.0.113.25", "user": "root", "password": "123456", "client": "SSH-2.0-AsyncSSH_2.25.0", "hassh": "1ad792c147a8e901fde5b196a3f702ec", "person": null}}
+[0.213, "m", "/bin/busybox ECCHI"]
+[0.214, "o", "ECCHI: applet not found\n"]
+[0.236, "m", "cat /proc/mounts; /bin/busybox KDQOW"]
+[0.236, "o", "sysfs /sys sysfs rw,nosuid,nodev,noexec,relatime 0 0\nproc /proc proc rw,nosuid,nodev,noexec,relatime 0 0\nudev /dev devtmpfs rw,nosuid,noexec,relatime,size=16538130k,mode=755 0 0\ndevpts /dev/pts devpts rw,nosuid,noexec,relatime,gid=5,mode=620,ptmxmode=000 0 0\ntmpfs /run tmpfs rw,nosuid,nodev,noexec,relatime,size=3307626k,mode=755 0 0\n/dev/vda1 / ext4 rw,relatime,errors=remount-ro 0 0\ntmpfs /dev/shm tmpfs rw,nosuid,nodev 0 0\n/dev/vdb1 /srv ext4 rw,relatime 0 0\nKDQOW: applet not found\n"]
+[0.3, "m", "cd /dev/shm; dd bs=52 count=1 if=/bin/echo || while read i; do echo $i; done < /bin/echo"]
+[0.307, "o", "\u007fELF\u0002\u0001\u0001\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0003\u0000>\u0000\u0001\u0000\u0000\u0000\u0000\u0000\u0000\u0000@\u0000\u0000\u0000\u0000\u0000\u0000\u0000k(eN??\u05c7??4??Z,21+0 records in\n1+0 records out\n52 bytes copied, 0.00003 s, 14.2 MB/s\n"]

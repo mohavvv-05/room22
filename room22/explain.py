@@ -1,7 +1,7 @@
 """Says in plain words what a command is for.
 
-Each rule has a pattern, a sentence, a goal and the MITRE ATT&CK technique
-(names and numbers checked on attack.mitre.org on 27 December 2026).
+Each rule has a short name, a pattern, a goal, the MITRE ATT&CK technique and
+a sentence (techniques checked on attack.mitre.org on 28 December 2026).
 No AI and no guessing: if no rule fits, we say nothing.
 """
 import re
@@ -16,58 +16,89 @@ TECHNIQUES = {
     'T1489': 'Service Stop', 'T1059.004': 'Unix Shell', 'T1140': 'Decode Files or Information', 'T1552.001': 'Credentials In Files',
     'T1552.004': 'Private Keys', 'T1003.008': '/etc/passwd and /etc/shadow', 'T1497.001': 'Sandbox Check',
     'T1496.001': 'Compute Hijacking', 'T1090': 'Proxy', 'T1548.003': 'Sudo', 'T1543.002': 'Systemd Service',
-    'T1546.004': 'Shell Configuration Change', 'T1485': 'Data Destruction',
+    'T1546.004': 'Shell Configuration Change', 'T1485': 'Data Destruction', 'T1021.004': 'SSH', 'T1611': 'Escape to Host', 'T1609': 'Container Administration Command',
+    'T1613': 'Container and Resource Discovery', 'T1213.006': 'Databases', 'T1560.001': 'Archive via Utility', 'T1046': 'Network Service Discovery',
+    'T1018': 'Remote System Discovery', 'T1529': 'System Shutdown/Reboot', 'T1040': 'Network Sniffing',
 }
 
-# goal: look, hide, stay, bring, fight, steal, money, break, test
-RULES = [(re.compile(p, re.I | re.S), goal, tech, say) for p, goal, tech, say in [
-    (r'authorized_keys', 'stay', 'T1098.004', 'Leaves its own key, so it can come back without a password.'),
-    (r'(?<!/etc/)\b(ch)?passwd\b', 'stay', 'T1098', 'Changes the password to lock out the owner and other bots.'),
-    (r'\b(useradd|adduser)\b', 'stay', 'T1136.001', 'Creates a new user, a second way in.'),
-    (r'crontab(?!\s+-l)|/etc/cron|/var/spool/cron', 'stay', 'T1053.003', 'Plans a task, so its program starts again by itself.'),
-    (r'crontab\s+-l', 'look', 'T1053.003', 'Reads the planned tasks, often to find another attacker.'),
-    (r'systemctl\s+enable|/etc/systemd/system|/etc/init\.d|rc\.local', 'stay', 'T1543.002', 'Installs a service that starts with the machine.'),
-    (r'>>?\s*\S*(\.bashrc|\.profile|/etc/profile)', 'stay', 'T1546.004', 'Changes a file that runs at every login.'),
-    (r'\b(wget|curl|tftp|ftpget|lwp-download)\b', 'bring', 'T1105', 'Downloads a file from another machine.'),
-    (r'base64\s+(-d|--decode)|\\x[0-9a-f]{2}\\x|xxd\s+-r', 'hide', 'T1140', 'Unpacks hidden text, so simple filters do not see it.'),
-    (r'chmod\s+(-R\s+)?(\+x|a\+x|u\+x|0?7[0-7]{2})', 'bring', 'T1222.002', 'Makes a file ready to run.'),
-    (r'\bch(attr|own)\b|\blockr\b', 'stay', 'T1222.002', 'Locks or unlocks files, so others cannot change them.'),
-    (r'xmrig|minerd|stratum\+|kdevtmpfsi|kinsing|cryptonight|\bminer\b|\[Mm\]iner|nanopool|supportxmr', 'money', 'T1496.001', 'Looks for coin miners, or starts one.'),
-    (r'nvidia-smi|lspci.*VGA|VGA.*lspci', 'money', 'T1082', 'Looks for a graphics card, which is worth money for mining.'),
-    (r'\b(pkill|killall|kill)\b', 'fight', 'T1489', 'Stops programs, often those of a rival bot.'),
-    (r'hosts\.deny|iptables|\bufw\b|firewalld', 'fight', 'T1686', 'Changes the rules about who may connect.'),
-    (r'history\s+-c|HISTFILE|HISTSIZE|\.bash_history', 'hide', 'T1070.003', 'Hides or cleans the list of typed commands.'),
-    (r'(\brm\b|>|\btruncate\b|\bshred\b)[^;|&]*(/var/log|/var/run/utmp|wtmp|btmp|lastlog)', 'hide', 'T1685.006', 'Cleans the logs to remove its traces.'),
-    (r'setenforce|apparmor|aegis|cloudmonitor|qcloud|fail2ban', 'hide', 'T1685', 'Tries to turn off protection tools.'),
-    (r'rm\s+-\w*r\w*\s+(-\w+\s+)*/\*?(\s|$)|mkfs|dd\s.*of=/dev/[sv]d', 'break', 'T1485', 'Tries to destroy the data.'),
-    (r'\brm\b', 'hide', 'T1070.004', 'Deletes files, often its own leftovers.'),
-    (r'/etc/shadow', 'steal', 'T1003.008', 'Reads the encrypted passwords of all users.'),
-    (r'id_(rsa|ed25519|ecdsa|dsa)|known_hosts', 'steal', 'T1552.004', 'Looks for keys that open other servers.'),
-    (r'\.env\b|\.aws|credentials|tdata|TelegramDesktop|wallet|\.git-credentials|password', 'steal', 'T1552.001', 'Looks for saved passwords, accounts or wallets.'),
-    (r'ttyGSM|smsd|modem|qmuxd', 'steal', 'T1082', 'Looks for a phone modem that can send paid text messages.'),
-    (r'busybox\s+[A-Za-z]{4,}\s*$', 'test', 'T1497.001', 'Calls a word that does not exist, to see if a real shell answers.'),
-    (r'(^|[;&|]\s*)echo\s+(-e\s+)?["\']?[\w\\ ]{1,24}["\']?\s*($|[;&|])', 'test', 'T1497.001', 'Checks that the machine answers like a real one.'),
-    (r'dd\s+.*if=/bin/|cat\s+/bin/|/proc/self/exe', 'look', 'T1082', 'Reads the start of a program to learn the processor type.'),
-    (r'\b(uname|nproc|lscpu|cpuinfo|meminfo|lsb_release|os-release|/etc/issue|hostnamectl|dmidecode|arch|free|df|uptime|/proc/version|lsblk|lspci|mounts)\b', 'look', 'T1082', 'Checks what kind of machine this is and how strong it is.'),
-    (r'\b(whoami|id|who|w|last|lastlog)\b', 'look', 'T1033', 'Checks who it is, and who else is here.'),
-    (r'\b(ps|top|htop|pgrep|pidof)\b', 'look', 'T1057', 'Lists the running programs.'),
-    (r'\b(netstat|ss)\b', 'look', 'T1049', 'Lists the open connections.'),
-    (r'\b(ifconfig|ip\s+(a|r|addr|route|link)|arp|route|resolv\.conf|/etc/hosts)\b', 'look', 'T1016', 'Looks at the network around the machine.'),
-    (r'/etc/passwd', 'look', 'T1033', 'Reads the list of users.'),
-    (r'\bsudo\b', 'look', 'T1548.003', 'Tries to use administrator rights.'),
-    (r'\b(ls|find|locate|cat|cd|pwd|du|which)\b', 'look', 'T1083', 'Looks around in the files.'),
-    (r'(\./|/tmp/|/dev/shm/|/var/tmp/)\S+|\b(ba|da)?sh\b|\bperl\b|\bpython\d?\b', 'bring', 'T1059.004', 'Runs a script or a program it brought.'),
+# goal: trap, look, hide, stay, bring, fight, steal, money, break, test, move
+START = r'(?:^|[;&|(\n]\s*|\bsudo\s+)'               # where a command begins
+RULES = [(key, re.compile(p, re.I | re.S), goal, tech, say) for key, p, goal, tech, say in [
+    ('trap', r'__SSHB_\d+__|NOTICE TO AI|honeypot|cowrie', 'trap', 'T1497.001', 'Asks many questions at once, to find out if this server is a trap.'),
+    ('key', r'authorized_keys', 'stay', 'T1098.004', 'Leaves a key, to come back without a password.'),
+    ('passwd', r'(?<!/etc/)\b(ch)?passwd\b', 'stay', 'T1098', 'Changes the password, to lock out the owner and other attackers.'),
+    ('user', r'\b(useradd|adduser)\b', 'stay', 'T1136.001', 'Creates a new user, a second way in.'),
+    ('uncron', r'crontab\s+-r', 'fight', 'T1489', 'Deletes every planned task, so other attackers do not come back.'),
+    ('cron', r'crontab(?!\s+-[lr])|/etc/cron|/var/spool/cron', 'stay', 'T1053.003', 'Plans a task, so the program starts again by itself.'),
+    ('crons', r'crontab\s+-l', 'look', 'T1053.003', 'Reads the planned tasks, often to find another attacker.'),
+    ('service', r'systemctl\s+enable|/etc/systemd/system|/etc/init\.d|rc\.local', 'stay', 'T1543.002', 'Installs a service that starts with the machine.'),
+    ('profile', r'>>?\s*\S*(\.bashrc|\.profile|/etc/profile)', 'stay', 'T1546.004', 'Changes a file that runs at every login.'),
+    ('whose', r'ipinfo\.io|ifconfig\.(me|co)|icanhazip|ipify|ip-api', 'look', 'T1016', 'Asks a website who owns this internet address.'),
+    ('escape', r'docker\s+run\b[^;|&]*(-v\s*/:|--privileged)|\bnsenter\b', 'move', 'T1611', 'Starts a container that sees the whole disk, to own the machine.'),
+    ('inside', r'docker\s+exec\b', 'move', 'T1609', 'Goes inside a container.'),
+    ('docker', START + r'docker\b|\bkubectl\b', 'look', 'T1613', 'Looks at the containers.'),
+    ('ssh', START + r'ssh(pass\s.*\bssh)?\s+(?!-V)[^;|&]*[\w@.]', 'move', 'T1021.004', 'Goes on to another machine of the company.'),
+    ('dump', r'\b(mysqldump|pg_dump)\b', 'steal', 'T1213.006', 'Copies a whole database.'),
+    ('database', START + r'(mysql|mariadb|redis-cli|psql|mongo(sh)?)\b', 'steal', 'T1213.006', 'Looks inside a database.'),
+    ('pack', START + r'(tar\s+-?[a-z]*c[a-z]*\s|zip\s)', 'steal', 'T1560.001', 'Packs files together, to take them away.'),
+    ('scan', r'\b(nmap|masscan|zmap)\b', 'look', 'T1046', 'Looks for open doors on other machines.'),
+    ('sniff', r'\btcpdump\b', 'steal', 'T1040', 'Listens to the traffic on the network.'),
+    ('ping', START + r'(ping|arp|traceroute)\b', 'look', 'T1018', 'Looks for other machines nearby.'),
+    ('restart', START + r'(reboot|shutdown|poweroff|halt)\b', 'break', 'T1529', 'Restarts or stops the machine.'),
+    ('get', r'\b(wget|curl|tftp|ftpget|lwp-download)\b(?![^;|&]*(ipinfo|ifconfig\.|icanhazip|ipify|ip-api))', 'bring', 'T1105', 'Downloads a file from another machine.'),
+    ('upload', r'\bscp\s+-\w*t', 'bring', 'T1105', 'Tries to upload a file into this folder.'),
+    ('unpack', r'base64\s+(-d|--decode)|\\x[0-9a-f]{2}\\x|xxd\s+-r', 'hide', 'T1140', 'Unpacks hidden text, so simple filters do not see it.'),
+    ('chmod', r'chmod\s+(-R\s+)?(\+x|a\+x|u\+x|0?7[0-7]{2})', 'bring', 'T1222.002', 'Makes a file ready to run.'),
+    ('lock', r'\bch(attr|own)\b|\blockr\b', 'stay', 'T1222.002', 'Locks or unlocks files, so others cannot change them.'),
+    ('miner', r'xmrig|minerd|stratum\+|kdevtmpfsi|kinsing|cryptonight|\bminer\b|\[Mm\]iner|nanopool|supportxmr', 'money', 'T1496.001', 'Looks for coin miners, or starts one.'),
+    ('gpu', r'nvidia-smi|lspci.*(VGA|3D)|(VGA|3D).*lspci', 'money', 'T1082', 'Looks for a graphics card, which is worth money for mining.'),
+    ('kill', r'\b(pkill|killall|kill)\b', 'fight', 'T1489', 'Stops other programs, often those of a rival attacker.'),
+    ('firewall', r'hosts\.deny|iptables|\bufw\b|firewalld', 'fight', 'T1686', 'Changes the rules about who may connect.'),
+    ('history', r'history\s+-c|HISTFILE|HISTSIZE|\.bash_history', 'hide', 'T1070.003', 'Hides or cleans the list of typed commands.'),
+    ('logs', r'(\brm\b|>|\btruncate\b|\bshred\b)[^;|&]*(/var/log|/var/run/utmp|wtmp|btmp|lastlog)', 'hide', 'T1685.006', 'Cleans the logs to remove its traces.'),
+    ('shield', r'setenforce|apparmor|aegis|cloudmonitor|qcloud|fail2ban', 'hide', 'T1685', 'Tries to turn off protection tools.'),
+    ('destroy', r'rm\s+-\w*r\w*\s+(-\w+\s+)*/\*?(\s|$)|mkfs|dd\s.*of=/dev/[sv]d', 'break', 'T1485', 'Tries to destroy the data.'),
+    ('tmp', r'\brm\s+-\w*r\w*\s[^;|&]*/tmp/\*', 'fight', 'T1070.004', 'Empties the temporary folders, where other attackers keep their programs.'),
+    ('delete', r'\brm\b', 'hide', 'T1070.004', 'Deletes files, often its own leftovers.'),
+    ('shadow', r'\b(cat|cp|head|tail|less|more|grep|base64|awk|sed)\b[^;|&\n]*/etc/shadow', 'steal', 'T1003.008', 'Reads the encrypted passwords of all users.'),
+    ('keys', r'id_(rsa|ed25519|ecdsa|dsa)|known_hosts', 'steal', 'T1552.004', 'Looks for keys that open other servers.'),
+    ('secrets', r'\.env\b|\.aws|credentials|tdata|TelegramDesktop|wallet|\.git-credentials|password', 'steal', 'T1552.001', 'Looks for saved passwords, accounts or wallets.'),
+    ('modem', r'ttyGSM|smsd|modem|qmuxd', 'steal', 'T1082', 'Looks for a phone modem that can send paid text messages.'),
+    ('nonsense', r'busybox\s+[A-Za-z]{4,}\s*$', 'test', 'T1497.001', 'Calls a word that does not exist, to see if a real shell answers.'),
+    ('echo', r'(^|[;&|]\s*)echo\s+(-e\s+)?["\']?[\w\\ ]{1,24}["\']?\s*($|[;&|])', 'test', 'T1497.001', 'Checks that the machine answers like a real one.'),
+    ('write', r'\btouch\s+\S+[^;]*&&\s*echo', 'test', 'T1083', 'Checks if it may write files here.'),
+    ('note', r'^\s*echo\s+[^;|&]+>\s*(/var)?/tmp/\S+\s*$', 'stay', 'T1059.004', 'Writes a small note into a file.'),
+    ('elf', r'dd\s+.*if=/bin/|cat\s+/bin/|/proc/self/exe', 'look', 'T1082', 'Reads the start of a program to learn the processor type.'),
+    ('name', r'\bhostname\b|\buname\s+-n\b', 'look', 'T1082', 'Asks the name of the machine.'),
+    ('system', r'\b(uname(?!\s+-n\b)|lsb_release|os-release|osrelease|hostnamectl|arch)\b|/etc/issue|/proc/version|debian_version', 'look', 'T1082', 'Asks which system and version this is.'),
+    ('age', r'\b(uptime|loadavg)\b', 'look', 'T1082', 'Asks how long it has been running and how busy it is.'),
+    ('power', r'\b(nproc|lscpu|cpuinfo|meminfo|free)\b', 'look', 'T1082', 'Asks how strong the machine is.'),
+    ('machine', r'\b(dmidecode|df|lsblk|lspci|mounts)\b', 'look', 'T1082', 'Looks at the hardware and the disks.'),
+    ('who', r'\b(whoami|id|who|w|last|lastlog)\b', 'look', 'T1033', 'Checks which user it is, and who else is here.'),
+    ('ps', r'\b(ps|top|htop|pgrep|pidof)\b', 'look', 'T1057', 'Lists the running programs.'),
+    ('ports', r'\b(netstat|ss)\b', 'look', 'T1049', 'Lists the open connections.'),
+    ('network', r'\b(ifconfig|ip\s+(a|r|addr|route|link)|arp|route|resolv\.conf|/etc/hosts)\b', 'look', 'T1016', 'Looks at the network around the machine.'),
+    ('users', r'/etc/passwd', 'look', 'T1033', 'Reads the list of users.'),
+    ('sudo', r'\bsudo\b', 'look', 'T1548.003', 'Tries to use administrator rights.'),
+    ('files', r'\b(ls|find|locate|cat|cd|pwd|du|which)\b', 'look', 'T1083', 'Looks around in the files.'),
+    ('run', r'(^|[;&|(]\s*|\b(nohup|exec|sudo|sh|bash)\s+)(\./|/tmp/|/dev/shm/|/var/tmp/)\S+|\b(ba|da)?sh\b(?!\s*/)|\bperl\b|\bpython\d?\b', 'bring', 'T1059.004', 'Runs a script or a program it brought.'),
 ]]
+
+
+KEYS = {say: key for key, _, _, _, say in RULES}
 
 
 def explain(command, limit=4):
     """[(goal, technique number, technique name, sentence), ...]"""
     out, seen = [], set()
-    for rx, goal, tech, say in RULES:
+    for _, rx, goal, tech, say in RULES:
         if say not in seen and rx.search(command[:4000]):
             seen.add(say)
             out.append((goal, tech, TECHNIQUES[tech], say))
+            if goal == 'trap':            # one long exam: the single questions say nothing more
+                return out
     # "Looks around in the files" says little when something bigger is there.
+    dull = {'files', 'machine'} if any(KEYS[x[3]] == 'gpu' for x in out) else {'files'}
     if len(out) > 1:
-        out = [x for x in out if x[1] != 'T1083'] or out
+        out = [x for x in out if KEYS[x[3]] not in dull] or out
     return out[:limit]

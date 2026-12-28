@@ -1,20 +1,19 @@
-"""Writes down what happens.
+"""Writes down what happens, on the side of the front door.
 
-  events-2026-12-27.jsonl   one line per event: a login, a command, a file
-  casts/2026-12-27/ID.cast  the whole visit with its timing, to replay it
-
-The .cast format is the open "asciicast v2", so other players can read it.
-There is a daily limit, so a flood of bots can never fill the disk.
+A visit collects its own picture (what was on the screen, and when) and sends
+it to the storage program at the end. Events go at once. See vault.py for the
+files. The .cast format is the open "asciicast v2", so other players read it.
 """
+import errno
 import json
 import os
-import re
 import time
+from collections import deque
 
-EVENT_LIMIT = 40 * 1024 * 1024       # bytes per day
-CAST_LIMIT = 60 * 1024 * 1024
-ONE_CAST = 200 * 1024
-KEEP_DAYS = 60
+ONE_CAST = 400 * 1024                # characters of one visit
+WAITING = 16 * 1024 * 1024           # bytes we keep when the storage program is slow
+QUIET = {'file', 'look', 'bait'}     # the same one is written only once per visit
+MOST_QUIET, MOST = 300, 3000
 
 
 def clean(text):
@@ -22,88 +21,107 @@ def clean(text):
     return text.encode('utf-8', 'replace').decode('utf-8')
 
 
-class Log:
-    def __init__(self, folder):
-        self.folder, self.day, self.file = folder, None, None
-        os.makedirs(os.path.join(folder, 'casts'), mode=0o750, exist_ok=True)
+class Line:
+    """The way to the storage program: a pipe, or the vault itself when there is none."""
 
-    def _open(self):
-        day = time.strftime('%F', time.gmtime())
-        if day != self.day:
-            if self.file:
-                self.file.close()
-            path = os.path.join(self.folder, 'events-%s.jsonl' % day)
-            self.file = open(path, 'a', encoding='utf-8')
-            self.day, self.used, self.cast_used, self.full = day, os.path.getsize(path), 0, False
-            os.makedirs(os.path.join(self.folder, 'casts', day), mode=0o750, exist_ok=True)
-            self._tidy()
+    def __init__(self, pipe=None, vault=None):
+        self.pipe, self.vault = pipe, vault
+        self.queue, self.size, self.lost, self.loop = deque(), 0, 0, None
+        if pipe is not None:
+            os.set_blocking(pipe, False)
 
-    def _tidy(self):
-        oldest = time.strftime('%F', time.gmtime(time.time() - KEEP_DAYS * 86400))
-        for name in os.listdir(self.folder):
-            if re.fullmatch(r'events-\d{4}-\d\d-\d\d\.jsonl', name) and name[7:17] < oldest:
-                os.remove(os.path.join(self.folder, name))
-        root = os.path.join(self.folder, 'casts')
-        for day in os.listdir(root):
-            if re.fullmatch(r'\d{4}-\d\d-\d\d', day) and day < oldest:
-                for name in os.listdir(os.path.join(root, day)):
-                    os.remove(os.path.join(root, day, name))
-                os.rmdir(os.path.join(root, day))
+    def send(self, message):
+        text = json.dumps(message)
+        if self.vault:
+            self.vault.take(text)
+            self.vault.flush()
+            return
+        data = text.encode() + b'\n'
+        if self.size + len(data) > (WAITING if message['k'] != 'sample' else WAITING // 2):    # a big upload cannot push out the rest
+            self.lost += 1                       # never wait: visitors would notice
+            return
+        self.queue.append(data)
+        self.size += len(data)
+        if len(self.queue) == 1:
+            self.push()
+
+    def push(self):
+        while self.queue:
+            data = self.queue[0]
+            try:
+                n = os.write(self.pipe, data)
+            except OSError as e:
+                if e.errno not in (errno.EAGAIN, errno.EINTR):
+                    self.queue.clear()
+                    self.size = 0
+                    return
+                n = 0
+            self.size -= n
+            if n < len(data):
+                self.queue[0] = data[n:]
+                if self.loop:
+                    self.loop.call_later(.02, self.push)
+                return
+            self.queue.popleft()
+        if self.lost:
+            lost, self.lost = self.lost, 0
+            self.event('lost', lines=lost)
 
     def event(self, kind, /, **data):
-        self._open()
-        if self.used > EVENT_LIMIT:
-            if not self.full:
-                self.full = True
-                self.file.write(json.dumps({'t': round(time.time(), 3), 'ev': 'log-full'}) + '\n')
-                self.file.flush()
-            return
-        line = json.dumps({'t': round(time.time(), 3), 'ev': kind, **{k: clean(v) if isinstance(v, str) else v for k, v in data.items()}})
-        self.used += len(line) + 1
-        self.file.write(line + '\n')
-        self.file.flush()
-
-    def cast(self, visit):
-        self._open()
-        head = {'version': 2, 'width': visit.width, 'height': visit.height, 'timestamp': int(visit.started), 'room22': visit.card()}
-        text = json.dumps(head) + '\n' + ''.join(json.dumps(f) + '\n' for f in visit.frames)
-        if self.cast_used + len(text) > CAST_LIMIT:
-            return
-        self.cast_used += len(text)
-        with open(os.path.join(self.folder, 'casts', self.day, visit.id + '.cast'), 'w', encoding='utf-8') as f:
-            f.write(text)
+        self.send({'k': 'event', 't': round(time.time(), 3), 'ev': kind, **data})
 
 
 class Visit:
     """One connection, from the knock on the door to the goodbye."""
 
-    def __init__(self, log, ip, port):
-        self.log, self.ip, self.port = log, ip, port
+    def __init__(self, line, ip, hide=None):
+        self.line, self.ip, self.hide = line, ip, hide
         self.id = os.urandom(5).hex()
         self.started = time.time()
-        self.user = self.password = self.client = self.hassh = self.key = None
+        self.user = self.password = self.client = self.hassh = self.why = None
         self.frames, self.size, self.commands, self.sessions = [], 0, 0, 0
+        self.seen, self.count, self.tries, self.received, self.sent = set(), 0, 0, 0, 0
         self.width, self.height = 80, 24
+        self.person = None
         self.done = False
 
     def card(self):
         return {'id': self.id, 'ip': self.ip, 'user': clean(self.user or ''), 'password': clean(self.password or ''),
-                'client': self.client, 'hassh': self.hassh}
+                'client': self.client, 'hassh': self.hassh, 'person': self.person}
+
+    def safe(self, text):
+        """No broken characters, and never the real address of this server."""
+        return clean(text.replace(self.hide, '192.0.2.1') if self.hide else text)
 
     def event(self, kind, /, **data):
-        self.log.event(kind, id=self.id, ip=self.ip, **data)
+        if kind in QUIET:
+            key = kind, *map(str, data.values())
+            if key in self.seen or len(self.seen) >= MOST_QUIET:
+                return
+            self.seen.add(key)
+        self.count += 1
+        if self.count > MOST and kind != 'close':
+            return
+        self.line.event(kind, id=self.id, ip=self.ip, **{k: self.safe(v) if isinstance(v, str) else v for k, v in data.items()})
 
     def frame(self, kind, text):
-        """kind is o (shown on screen), i (typed) or m (a full command)."""
+        """kind is o (shown on screen) or m (a full command)."""
         if text and self.size < ONE_CAST:
-            text = clean(text)[:ONE_CAST - self.size]
+            text = self.safe(text)[:ONE_CAST - self.size]
             self.size += len(text)
-            self.frames.append([round(time.time() - self.started, 3), kind, text])
+            now = round(time.time() - self.started, 3)
+            last = self.frames[-1] if self.frames else None
+            if last and kind == last[1] == 'o' and now - last[0] < .004:
+                last[2] += text                  # one moment on the screen is one frame
+            else:
+                self.frames.append([now, kind, text])
 
     def finish(self, why=''):
         if self.done:
             return
         self.done = True
         if self.commands:
-            self.log.cast(self)
-        self.event('close', seconds=round(time.time() - self.started, 1), commands=self.commands, why=why[:100])
+            self.line.send({'k': 'cast', 'id': self.id, 'frames': self.frames, 'head': {
+                'version': 2, 'width': self.width, 'height': self.height, 'timestamp': int(self.started), 'room22': self.card()}})
+        self.event('close', seconds=round(time.time() - self.started, 1), commands=self.commands, tries=self.tries,
+                   why=self.why or ('hung up' if self.user else 'never got in'), **({'error': why[:60]} if why else {}))

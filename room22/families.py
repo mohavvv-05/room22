@@ -1,4 +1,4 @@
-"""Groups bots that behave the same way.
+"""Groups attackers that behave the same way.
 
 A bot changes its address every day, but not its habits. So we ignore the
 address and compare three things: the program it connects with (HASSH), the
@@ -13,6 +13,8 @@ from .explain import explain
 SAME = 0.6                   # how alike two visits must be, from 0 to 1
 
 HABITS = [                   # the first habit that fits gives the family its name
+    ('trap', 'Trap Spotter', 'finds out if the server is real, before anything else'),
+    ('move', 'Room Hopper', 'goes on from machine to machine'),
     ('steal', 'Pocket Searcher', 'searches for passwords, keys and wallets'),
     ('money', 'Gold Digger', 'wants the processor to mine coins'),
     ('stay', 'Key Planter', 'makes sure it can come back'),
@@ -34,9 +36,16 @@ def shape(command):
     s = re.sub(r'(?<=:)[^\s"\'|]{6,}(?=["\']?\s*\|\s*chpasswd)', 'PASS', s)
     s = re.sub(r'[\w+/]{40,}={0,2}', 'BLOB', s)
     s = re.sub(r'(?<=busybox )[a-z]{4,}', 'WORD', s)
+    s = re.sub(r'((?:/var)?/tmp|/dev/shm)/\.?[\w$.]+', r'\1/NAME', s)
     s = re.sub(r'\b(?=\w*\d)(?=\w*[a-z])\w{7,}\b', 'NAME', s)
     s = re.sub(r'\d+', '0', s)
     return re.sub(r'\s+', ' ', s).strip()
+
+
+def shapes(visit):
+    """The same, for a whole visit. Many bots also type the password they got in with."""
+    word = visit['password'] if len(visit['password']) > 2 else None
+    return [shape(c.replace(word, 'PASS') if word else c) for c in visit['commands']]
 
 
 def pieces(shapes):
@@ -53,11 +62,12 @@ def visits(events):
     """Puts the events of each visit together."""
     out = {}
     for e in events:
-        if 'id' not in e:
+        if 'id' not in e or 'ip' not in e:       # written by the storage program itself
             continue
         v = out.setdefault(e['id'], {'id': e['id'], 'ip': e['ip'], 't': e['t'], 'commands': [], 'tries': 0, 'seconds': 0,
                                      'user': '', 'password': '', 'hassh': None, 'client': '', 'urls': [], 'bait': [], 'keys': [],
-                                     'rival': False, 'unknown': [], 'tunnels': 0, 'in': False})
+                                     'rival': False, 'unknown': [], 'tunnels': 0, 'in': False,
+                                     'person': None, 'uploads': [], 'moves': [], 'looks': [], 'took': [], 'why': '', 'shared': 0})
         k = e['ev']
         if k == 'command':
             v['commands'].append(e['text'])
@@ -79,23 +89,35 @@ def visits(events):
             v['unknown'].append(e['name'])
         elif k == 'tunnel':
             v['tunnels'] += 1
+        elif k == 'person':
+            v['person'] = e['yes']
+        elif k == 'upload':
+            v['uploads'].append({x: e.get(x) for x in ('name', 'size', 'sha256', 'kind', 'arch', 'how')})
+        elif k == 'move':
+            v['moves'].append(e['to'])
+        elif k == 'look':
+            v['looks'].append(e['at'])
+        elif k == 'file' and e['op'] == 'download':
+            v['took'].append(e['path'])
+        elif k == 'shared':
+            v['shared'] += 1
         elif k == 'close':
-            v['seconds'] = e['seconds']
+            v['seconds'], v['why'] = e['seconds'], e.get('why', '')
     return list(out.values())
 
 
 def families(all_visits):
     groups = []
     for v in sorted((v for v in all_visits if v['commands']), key=lambda v: v['t']):
-        shapes = [shape(c) for c in v['commands']]
-        mine, best, score = pieces(shapes), None, SAME
+        lines = shapes(v)
+        mine, best, score = pieces(lines), None, SAME
         for g in groups:
             s = max(alike(mine, p) for p in g['samples'])
             s = min(1.0, s + (0.05 if v['hassh'] and v['hassh'] in g['hassh'] else 0))
             if s >= score:
                 best, score = g, s
         if best is None:
-            best = {'samples': [], 'visits': [], 'hassh': Counter(), 'shapes': shapes}
+            best = {'samples': [], 'visits': [], 'hassh': Counter(), 'shapes': lines}
             groups.append(best)
         if len(best['samples']) < 5 and mine not in best['samples']:
             best['samples'].append(mine)

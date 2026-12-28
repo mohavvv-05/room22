@@ -10,7 +10,7 @@ import unittest
 from helper import Lab, asyncssh
 
 
-async def talk(port, data=b'', wait=1.0):
+async def talk(port, data=b'', wait=4.0):
     r, w = await asyncio.open_connection('127.0.0.1', port)
     w.write(data)
     got = b''
@@ -63,7 +63,7 @@ class Attacks(unittest.IsolatedAsyncioTestCase):
                 w.close()
 
     async def test_strange_clients(self):
-        async with Lab(idle=2, longest=6) as lab:
+        async with Lab(idle=2, longest=6, idle_person=2, longest_person=6) as lab:
             c = await lab.login()
             silent = c.create_process('yes; yes; yes; yes')                              # never reads the answer
             big = c.run('cat > /tmp/big; wc -c /tmp/big', input='A' * 3_000_000)
@@ -86,8 +86,8 @@ class Attacks(unittest.IsolatedAsyncioTestCase):
     async def test_no_way_out(self):
         async with Lab() as lab:
             c = await lab.login()
-            for attempt in (c.open_connection('127.0.0.1', 22), c.open_unix_connection('/run/systemd/private'), c.start_sftp_client()):
-                with self.assertRaises((asyncssh.ChannelOpenError, asyncssh.SFTPError)):
+            for attempt in (c.open_connection('127.0.0.1', 22), c.open_unix_connection('/run/systemd/private')):
+                with self.assertRaises(asyncssh.ChannelOpenError):
                     await attempt
             for attempt in (c.forward_remote_port('', 0, '127.0.0.1', 80), c.forward_remote_path('/tmp/room22.sock', '/tmp/x')):
                 with self.assertRaises(asyncssh.ChannelListenError):

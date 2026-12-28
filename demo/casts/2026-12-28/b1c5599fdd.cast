@@ -1,0 +1,6 @@
+{"version": 2, "width": 80, "height": 24, "timestamp": 1798435662, "room22": {"id": "b1c5599fdd", "ip": "203.0.113.27", "user": "root", "password": "123456", "client": "SSH-2.0-AsyncSSH_2.25.0", "hassh": "1ad792c147a8e901fde5b196a3f702ec", "person": null}}
+[0.01, "m", "uname -a"]
+[0.011, "o", "Linux store-05 5.4.0-216-generic #236-Ubuntu SMP Fri Apr 11 19:53:21 UTC 2025 x86_64 x86_64 x86_64 GNU/Linux\n"]
+[0.015, "m", "unset HISTFILE; history -c; rm -rf /var/log/wtmp /var/log/btmp /root/.bash_history"]
+[0.02, "m", "ls /var/log"]
+[0.022, "o", "apt\nauth.log\ndmesg\ndpkg.log\nfaillog\ninstaller\njournal\nlastlog\nnginx\nsyslog\nunattended-upgrades\n"]

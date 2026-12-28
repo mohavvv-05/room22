@@ -1,4 +1,4 @@
-"""Shows the recordings in the terminal: visits, replay, families, report."""
+"""Shows the recordings in the terminal: visits, replay, timeline, families, report."""
 import glob
 import json
 import os
@@ -29,10 +29,22 @@ def events(folder, days=7):
     return out
 
 
-def visits(folder, *_):
-    for v in [v for v in gather(events(folder)) if v['commands']][-40:]:
-        print('%s%s%s  %s  %-15s  %3d commands  %5.0f s  %s' % (B, v['id'], X, time.strftime('%d %b %H:%M', time.gmtime(v['t'])), v['ip'],
-                                                               len(v['commands']), v['seconds'], safe(v['commands'][0])[:60]))
+WHO = {True: O + 'person ' + X, False: 'program', None: '       '}
+
+
+def count(n, word):
+    return '%d %s' % (n, word if n == 1 else word + ('es' if word[-1] == 's' else 's'))
+
+
+def visits(folder, *_, only=None):
+    for v in [v for v in gather(events(folder)) if (v['commands'] or v['uploads']) and (only is None or v['person'] == only)][-40:]:
+        first = v['commands'][0] if v['commands'] else 'sent a file: ' + str(v['uploads'][0]['name'])
+        print('%s%s%s  %s  %-15s  %s  %12s  %5.0f s  %s' % (B, v['id'], X, time.strftime('%d %b %H:%M', time.gmtime(v['t'])), v['ip'], WHO[v['person']],
+                                                                   count(len(v['commands']), 'command'), v['seconds'], safe(first).split('\n')[0][:60]))
+
+
+def people(folder, *_):
+    visits(folder, only=True)
 
 
 def replay(folder, id_, speed=1):
@@ -45,27 +57,112 @@ def replay(folder, id_, speed=1):
         head, *frames = [json.loads(line) for line in f]
     card = head['room22']
     print('%sVisit %s%s  %s logged in as %s with "%s"\n' % (B, id_, X, card['ip'], safe(card['user']), safe(card['password'])))
-    before = 0
+    before, end, full = 0, '', False
     for t, kind, text in frames:
         time.sleep(min(2.0, max(0, t - before)) / max(speed, .1))
         before = t
         if kind == 'm':
-            for c in safe(text):
-                sys.stdout.write(C + c + X)
-                sys.stdout.flush()
-                time.sleep(.012 / max(speed, .1))
-            print()
+            if not end.rstrip().endswith(safe(text).split('\n')[-1].rstrip()):       # nobody saw them type: show it
+                for c in safe(text):
+                    sys.stdout.write(C + c + X)
+                    sys.stdout.flush()
+                    time.sleep(.012 / max(speed, .1))
+                print()
             for goal, tech, name, say in explain(text):
                 print('%s   %s  (%s %s)%s' % (O, say, tech, name, X))
-        else:
-            sys.stdout.write(D + '\n'.join(safe(l) for l in text.split('\n')) + X)
-            sys.stdout.flush()
+            continue
+        shown = ''
+        for part in re.split(r'(\x1b\[\?1049[hl])', text):             # nano, top, less...
+            if part[:3] == '\x1b[?':
+                if part[-1] == 'h' and not full:
+                    shown += '   (a program that fills the screen)\n'
+                full = part[-1] == 'h'
+            elif not full:
+                shown += part
+        end = (end + colors(shown, False))[-300:]
+        sys.stdout.write(D + colors(shown) + X)
+        sys.stdout.flush()
     print()
+
+
+def colors(text, keep=True):
+    """Without the codes that move the cursor. Only colours may stay."""
+    parts = re.split(r'(\x1b\[[0-9;?]*[A-Za-z])', re.sub(r'\r(?!\n)', '\n', text).replace('\r', ''))
+    return ''.join(('' if i % 2 and not (keep and p[-1] == 'm') else p if i % 2 else '\n'.join(safe(l) for l in p.split('\n'))) for i, p in enumerate(parts))
+
+
+SAY = {
+    'knock': lambda e: 'knocks with %s' % e['client'], 'login': lambda e: ('gets in as %s with ' if e['ok'] else 'tries %s with ') % e['user'] + ('"%s"' % e['password'] if 'password' in e else 'a key'),
+    'command': lambda e: 'types: ' + e['text'], 'bait': lambda e: 'takes the bait: ' + e['path'], 'file': lambda e: '%s: %s' % ({'read': 'reads', 'list': 'looks in', 'download': 'takes away', 'copy': 'copies', 'move': 'moves'}.get(e['op'], e['op']), e['path']),
+    'look': lambda e: 'learns about: %s (%s)' % (e['at'], e['how']), 'write': lambda e: 'writes %s (%d letters)' % (e['path'], e['size']), 'delete': lambda e: 'deletes ' + e['path'],
+    'upload': lambda e: 'sends a file by %s: %s, %d bytes, %s\n%ssha256 %s' % (e['how'], e['path'] or 'no name', e['size'], ' '.join(str(e[k]) for k in ('kind', 'arch') if e.get(k)) + (', cut: too big' if e.get('cut') else ''), ' ' * 14, e['sha256']),
+    'url': lambda e: 'wants to download ' + e['url'], 'outward': lambda e: 'tries to call out: %s %s' % (e['tool'], e['target']), 'move': lambda e: 'goes to %s as %s (%s)' % (e['to'], e['user'], e['how']),
+    'inside-login': lambda e: '%s %s@%s with "%s"' % ('opens' if e['ok'] else 'fails at', e['user'], e['to'], e['password']), 'person': lambda e: ('is a person: ' if e['yes'] else 'is a program: ') + e['why'],
+    'run': lambda e: 'starts ' + e['path'], 'key': lambda e: 'leaves a key: ' + e['note'], 'password': lambda e: 'changes the password of %s to "%s"' % (e['user'], e['new']), 'tunnel': lambda e: 'wants to use us as a proxy to ' + e['to'],
+    'sql': lambda e: 'asks the database: ' + e['text'], 'rival': lambda e: 'kills the fake rival miner', 'owner': lambda e: 'is asked by %s: "%s"' % (e['who'], e['says']), 'escape': lambda e: 'tries to leave a container: ' + e['how'],
+    'shared': lambda e: 'knows a password we only showed to %s' % e['first'], 'close': lambda e: 'is gone after %s s: %s' % (e['seconds'], e['why']),
+}
+
+
+def timeline(folder, id_, *_):
+    """Everything one visitor did, in plain words."""
+    mine = [e for e in events(folder, 60) if id_ and e.get('id', '').startswith(id_)]
+    if not mine:
+        sys.exit('Give the ID of a visit. "visits" lists them.')
+    print('%sVisit %s%s from %s, %s UTC' % (B, mine[0]['id'], X, mine[0]['ip'], time.strftime('%d %b %Y %H:%M', time.gmtime(mine[0]['t']))))
+    for e in mine:
+        say = SAY.get(e['ev'], lambda e: e['ev'] + ' ' + json.dumps({k: v for k, v in e.items() if k not in ('t', 'ev', 'id', 'ip')}))(e)
+        color = {'command': C, 'login': B, 'bait': O, 'upload': O, 'move': O, 'person': O}.get(e['ev'], D)
+        print('%8.1f s    %s%s%s%s' % (e['t'] - mine[0]['t'], '[%s] ' % e['on'] if 'on' in e else '', color, safe(say).replace('\n', '\n' + ' ' * 14) if e['ev'] != 'upload' else safe(say), X))
+
+
+def uploads(folder, *_):
+    """The files attackers brought. We have their hashes, so others may know them."""
+    found = {}
+    for e in events(folder, 60):
+        if e['ev'] == 'upload':
+            f = found.setdefault(e['sha256'], {'n': 0, 'ips': set(), 'e': e})
+            f['n'] += 1
+            f['ips'].add(e['ip'])
+    for sha, f in sorted(found.items(), key=lambda x: -x[1]['n'])[:60]:
+        e = f['e']
+        kept = os.path.exists(os.path.join(folder, 'samples', sha + '.r22'))
+        print('%s%s%s\n  %s, %d bytes, %s, seen %s from %s%s' % (B, sha, X, safe(e['name'] or 'no name'), e['size'], ' '.join(str(e[k]) for k in ('kind', 'arch') if e.get(k)), count(f['n'], 'time'), count(len(f['ips']), 'address'), ', kept' if kept else ''))
+    if found:
+        print('\nTo see what the world knows about a file, search its hash on virustotal.com. Do not upload anything.')
+
+
+def sample(folder, sha, file=None):
+    from .vault import unpack
+    if not sha or not re.fullmatch(r'[0-9a-f]{64}', sha) or not file:
+        sys.exit('Use: sample SHA256 NEW_FILE')
+    with open(os.open(file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o400), 'wb') as f:
+        f.write(unpack(os.path.join(folder, 'samples', sha + '.r22')))
+    print('Written to %s. It is real malware. Do not start it.' % file)
+
+
+def company(folder, *_):
+    """Who can go where in your fake company."""
+    from .company import KEYS, PASSWORDS, ROLES, Company
+    from .machines import ROLES as KINDS
+    if not os.path.exists(os.path.join(folder, 'seed.json')):
+        sys.exit('There is no company in %s yet. Start "serve" once, or run "init".' % folder)
+    with open(os.path.join(folder, 'seed.json'), encoding='utf-8') as f:
+        seed = json.load(f)
+    co = Company(seed['seed'], seed['boot'])
+    print('%sBorealine Freight%s  %s0/24  people: %s\n' % (B, X, co.net, ', '.join(co.people)))
+    for role in ROLES:
+        f = co.facts[role]
+        print('%s%-10s%s %-15s %-34s %d cores, %d GB' % (B, f['host'], X, f['ip'], KINDS[role]['system'].pretty, f['cores'], round(f['mem_kb'] / 1048576)))
+        for (frm, path), doors in KEYS.items():
+            if frm == role:
+                print('%s             key %s opens %s%s' % (D, path, ', '.join('%s@%s' % (u, co.facts[r]['host']) for r, u in sorted(doors)), X))
+    print('\nPasswords in files open: ' + ', '.join('%s@%s' % (u, co.facts[r]['host']) for r, u in PASSWORDS))
 
 
 def families(folder, *_):
     for f in number_names(group(gather(events(folder, 60)))):
-        print('%s%s%s  %s\n  %d visits from %d addresses%s' % (B, f['name'], X, f['habit'], f['visits'], f['addresses'],
+        print('%s%s%s  %s\n  %s from %s%s' % (B, f['name'], X, f['habit'], count(f['visits'], 'visit'), count(f['addresses'], 'address'),
                                                              ', kills our fake rival miner' if f['fights_rival'] else ''))
         print('  %s%s%s' % (D, safe(f['commands'][0])[:110], X))
         print('  ' + ', '.join('%s %s' % x for x in sorted(f['techniques'].items())) + '\n')
@@ -84,7 +181,15 @@ def report(folder, *_):
                      ('Got in', sum(x['in'] for x in v)), ('Typed something', len(inside)), ('Commands recorded', sum(len(x['commands']) for x in v)),
                      ('Longest visit (s)', max([x['seconds'] for x in inside] or [0])), ('Took the bait', sum(bool(x['bait']) for x in v)),
                      ('Left a key', sum(bool(x['keys']) for x in v)), ('Tried to use us as a proxy', sum(bool(x['tunnels']) for x in v)),
-                     ('Bot families', len(group(v))), ('Our own bugs', sum(e['ev'] == 'bug' for e in ev))]:
+                     ('Typed by a person', sum(x['person'] is True for x in inside)), ('Went to another machine', sum(bool(x['moves']) for x in v)),
+                     ('Files brought to us', sum(len(x['uploads']) for x in v)), ('Different files', len({u['sha256'] for x in v for u in x['uploads']})), ('Took files away', sum(bool(x['took']) for x in v)),
+                     ('Used a leaked password', sum(bool(x['shared']) for x in v)), ('Families', len(group(v))), ('Our own bugs', sum(e['ev'] == 'bug' for e in ev))]:
         print('  %-28s %s' % (label, n))
+    looks = {}
+    for x in v:
+        for topic in set(x['looks']):
+            looks[topic] = looks.get(topic, 0) + 1
+    if looks:
+        print('  What they want to know:', ', '.join('%s %d' % x for x in sorted(looks.items(), key=lambda x: -x[1])[:8]))
     if unknown:
         print('  Commands to write next:', ', '.join(safe(k) for k, _ in sorted(unknown.items(), key=lambda x: -x[1])[:12]))

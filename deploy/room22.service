@@ -1,28 +1,40 @@
+# The front door. It talks with the visitors, so it gets nothing: no network,
+# no disk, no programs, no rights. What happens goes into a pipe, and
+# room22-vault.service writes it down.
+#
 # Expects the project in /opt/room22, owned by root. If your Python is not
-# 3.14, change the version in ExecPaths.
+# 3.14, change the version in ExecPaths, here and in room22-vault.service.
 [Unit]
 Description=Room 22, an SSH honeypot
-Requires=room22.socket
+Requires=room22.socket room22-line.socket room22-vault.service
+After=room22-vault.service
 
 [Service]
 ExecStart=/opt/room22/.venv/bin/python -m room22 serve
 WorkingDirectory=/opt/room22
 Environment=PYTHONDONTWRITEBYTECODE=1 HOME=/nonexistent
-StateDirectory=room22
-StateDirectoryMode=0700
 UMask=0077
 Restart=on-failure
 RestartSec=5
 
+# Everything it may know: its keys, the seed of the fake company and your
+# settings. systemd reads the files and hands over a copy. The program never
+# sees the folder they are in.
+LoadCredential=keys:/var/lib/private/room22/keys
+LoadCredential=seed:/var/lib/private/room22/seed.json
+LoadCredential=settings:/var/lib/private/room22/room22.toml
+OpenFile=/run/room22/line:line
+
 # 1. No way out: its own empty network. Visitors come in through the
-#    socket above, but the program cannot open any connection.
+#    socket, but the program cannot open any connection.
 PrivateNetwork=yes
 RestrictAddressFamilies=AF_UNIX
 #    One hole is left: the door itself belongs to the real network. In our
 #    own test (tests/probe.py) we reset it and reached nginx through it. So
 #    "connect" is forbidden, and so are "shutdown" and io_uring, which are
-#    two ways around it that we also tried.
-SystemCallFilter=@system-service
+#    two ways around it that we also tried. @sandbox is the lock the program
+#    puts on itself after it has started (room22/lock.py).
+SystemCallFilter=@system-service @sandbox
 SystemCallFilter=~connect shutdown io_uring_setup io_uring_enter io_uring_register @privileged @resources @mount @debug
 SystemCallErrorNumber=EPERM
 
@@ -37,7 +49,8 @@ NoNewPrivileges=yes
 CapabilityBoundingSet=
 AmbientCapabilities=
 
-# 4. Nothing to see: no homes, no websites, no other programs.
+# 4. Nothing to see, nothing to write: no homes, no websites, no logs, no
+#    recordings, no other programs.
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
@@ -45,7 +58,7 @@ PrivateDevices=yes
 PrivateIPC=yes
 ProtectProc=invisible
 ProcSubset=pid
-InaccessiblePaths=-/var/www -/var/log -/etc/ssh -/etc/nginx -/etc/cloudflared -/root
+InaccessiblePaths=-/var/www -/var/log -/var/lib/private -/etc/ssh -/etc/nginx -/etc/cloudflared -/root
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectKernelLogs=yes

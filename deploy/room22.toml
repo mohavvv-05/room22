@@ -1,0 +1,8 @@
+# Settings of Room 22. Every line is optional. Put this file in the data
+# folder (/var/lib/private/room22 with systemd).
+
+# front = "files"          # the machine visitors enter: "files", "web" or "db"
+# public_ip = "192.0.2.1"  # your address: what "curl ifconfig.me" answers. Hidden in recordings.
+# never_let_in = []        # your own addresses
+# keep_samples = false     # true keeps the files attackers bring. That is real malware, packed so it cannot start.
+# owner_visits = true      # an administrator logs in when a person stays long
