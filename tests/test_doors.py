@@ -3,6 +3,8 @@ import asyncio
 import json
 import os
 import re
+import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -156,6 +158,36 @@ class Doors(unittest.TestCase):
         rows = list(export.abuse_rows(e + [{**e[2], 'id': 'bbbbbbbbbb', 'ip': '203.0.113.200'}, {**e[3], 'id': 'bbbbbbbbbb', 'ip': '203.0.113.200'}, {**e[3], 'id': 'cccccccccc', 'ip': '10.1.2.3'}], {'203.0.113.200'}))
         self.assertEqual([r[0] for r in rows], ['198.51.100.7'])
         self.assertTrue(rows[0][1].startswith('18,22'))
+
+    def test_own_addresses(self):
+        """Who visits the own trap must not end up in the list of attackers."""
+        script = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'deploy', 'room22.sh')
+        with tempfile.TemporaryDirectory() as d:
+            with open(d + '/journalctl', 'w') as f:                # stands in for the real log
+                f.write("""#!/bin/bash
+cat <<'E'
+Accepted password for ubuntu from 203.0.113.9 port 50022 ssh2
+Accepted publickey for ubuntu from 2001:db8::7 port 50022 ssh2: ED25519 SHA256:abc
+Invalid user Accepted password for a from 198.51.100.7 port 1 ssh2
+Failed password for root from 198.51.100.8 port 1 ssh2
+Accepted password for x from 198.51.100.9 port y ssh2
+E
+""")
+            os.chmod(d + '/journalctl', 0o755)
+            env = {'PATH': d + ':' + os.environ['PATH'], 'ROOM22_MINE': d + '/mine'}
+            for _ in range(2):                                     # the second time nothing is there twice
+                out = subprocess.run(['bash', '-c', 'source <(sed -n "/^mine()/,/^}/p" "$0"); mine', script], env=env, capture_output=True, text=True, timeout=20)
+                self.assertEqual(sorted(out.stdout.split()), ['2001:db8::7', '203.0.113.9'])
+            with open(d + '/events-2026-01-01.jsonl', 'w') as f:
+                for n, ip in enumerate(('203.0.113.9', '198.51.100.7')):
+                    i, t = 'abcdefabc%d' % n, time.time() - 60
+                    for e in ({'ev': 'knock', 'client': 'SSH-2.0-x', 'hassh': 'a'}, {'ev': 'login', 'user': 'root', 'password': 'x', 'how': 'password', 'ok': True}, {'ev': 'command', 'text': 'id', 'n': 1, 'host': 'a'}):
+                        f.write(json.dumps({'t': t, 'id': i, 'ip': ip, **e}) + '\n')
+            os.rename(d + '/events-2026-01-01.jsonl', d + time.strftime('/events-%F.jsonl', time.gmtime()))
+            for own, want in (('', {'203.0.113.9', '198.51.100.7'}), (out.stdout.replace('\n', ' '), {'198.51.100.7'})):
+                got = subprocess.run([sys.executable, '-W', 'ignore', '-m', 'room22', 'abuse', '--data', d], cwd=os.path.dirname(os.path.dirname(script)), env={**env, 'ROOM22_OWN': own}, capture_output=True, text=True, timeout=30)
+                self.assertEqual({x.split(',')[0] for x in got.stdout.splitlines()[1:]}, want, got.stderr)
+                self.assertEqual('Left out because they are yours: 1 address\n' if own else '', got.stderr)
 
     def test_bell(self):
         """It rings once for each person, and says nothing private."""

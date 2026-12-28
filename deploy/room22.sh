@@ -11,10 +11,21 @@
 #   sudo room22 uploads      files that attackers brought (only size and hashes are kept)
 #   sudo room22 company      the fake company, and who can go where
 #   sudo room22 cowrie 7     the last 7 days in the format of Cowrie, for other programs
-#   sudo room22 abuse 1      a list for AbuseIPDB (it only prints it)
+#   sudo room22 abuse 1      a list for AbuseIPDB, without your own addresses (it only prints it)
 #   sudo room22 telnet on    open or close (off) the second door
 #   sudo room22 bell on      a message on your phone when a person comes in (or off)
 [ "$(id -u)" = 0 ] || { echo "Use: sudo room22 $*"; exit 1; }
+# Your own addresses: every one that ever logged in to the real SSH of this server. The
+# log is big, so we remember where we stopped. A line must begin with "Accepted": attackers
+# choose the user name in it, but never the beginning.
+mine() {
+  local d=${ROOM22_MINE:-/var/lib/room22-mine}; mkdir -p -m 700 "$d"; touch "$d/addresses"
+  [ -e "$d/cursor" ] || echo "Looking for your own addresses in the log of the real SSH. Only the first time takes a minute." >&2
+  { cat "$d/addresses"; journalctl _UID=0 _COMM=sshd-session + _UID=0 _COMM=sshd -q -o cat --no-pager -g '^Accepted ' --cursor-file="$d/cursor" |
+    sed -nE 's/^Accepted [a-z/-]+ for [^ ]+ from ([0-9a-fA-F.:]+) port [0-9]+.*/\1/p'; } | sort -u > "$d/new" && mv "$d/new" "$d/addresses"
+  [ -s "$d/addresses" ] || echo "No login to the real SSH found, so nothing is left out. Look for your own address before you send this list." >&2
+  cat "$d/addresses"
+}
 memory() { echo $(( $(systemctl show "$1" -p MemoryCurrent --value | grep -E '^[0-9]+$' || echo 0) / 1048576 )) MB; }
 case "$1" in
   close) systemctl disable --now room22.socket room22-telnet.socket 2>/dev/null; systemctl stop room22.service; echo "Room 22 is closed. No door answers." ;;
@@ -26,6 +37,7 @@ case "$1" in
     echo "Telnet:     $(systemctl is-active room22-telnet.socket), bell: $(systemctl is-active room22-bell.timer)"
     echo "Recordings: $(du -sh /var/lib/private/room22 | cut -f1)" ;;
   visits|people|replay|timeline|families|report|uploads|company|sample|live|ring|cowrie|abuse)
+    [ "$1" = abuse ] && { ROOM22_OWN=$(mine | tr '\n' ' '); export ROOM22_OWN; }
     cd /opt/room22 && PYTHONDONTWRITEBYTECODE=1 exec .venv/bin/python -m room22 "$@" --data /var/lib/private/room22 ;;
   telnet)
     case "$2" in
@@ -40,5 +52,5 @@ case "$1" in
       off) systemctl disable --now room22-bell.timer 2>/dev/null ;;
     esac
     echo "Bell: $(systemctl is-active room22-bell.timer)" ;;
-  *) sed -n '2,17p' "$0" | sed 's/^# \?//' ;;
+  *) sed -n '2,16p' "$0" | sed 's/^# \?//' ;;
 esac

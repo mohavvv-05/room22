@@ -7,6 +7,7 @@
 """
 import csv
 import json
+import os
 import re
 import sys
 import time
@@ -69,11 +70,15 @@ def cowrie(folder, days=None, *_):
 
 
 # The numbers AbuseIPDB uses: 18 brute force, 22 SSH, 23 a device that attacks, 20 a taken-over host, 14 port scan, 15 hacking
-def abuse_rows(all_events, own=(), quiet=900):
+def abuse_rows(all_events, own=(), quiet=900, left=None):
     """[(address, categories, time, comment)]: one for each address, never our own."""
     best = {}
     for v in gather(all_events):
-        if v['ip'] in own or re.match(r'(127|10|192\.168|172\.(1[6-9]|2\d|3[01])|169\.254|0)\.|::1$|f[cde]', v['ip']) or not (v['tries'] > 1 or v['commands']):
+        if v['ip'] in own:
+            if left is not None:
+                left.add(v['ip'])
+            continue
+        if re.match(r'(127|10|192\.168|172\.(1[6-9]|2\d|3[01])|169\.254|0)\.|::1$|f[cde]', v['ip']) or not (v['tries'] > 1 or v['commands']):
             continue
         row = best.setdefault(v['ip'], {'t': v['t'], 'tries': 0, 'in': 0, 'does': {}, 'telnet': False})
         row['t'], row['tries'], row['in'] = max(row['t'], v['t']), row['tries'] + v['tries'], row['in'] + bool(v['in'])
@@ -90,8 +95,12 @@ def abuse_rows(all_events, own=(), quiet=900):
 def abuse(folder, days=None, *_):
     """room22 abuse [DAYS] > report.csv"""
     from .__main__ import settings
-    known = settings(folder)
+    known, left = settings(folder), set()
+    # The command "room22" gives us the addresses that logged in to the real SSH: those are yours.
+    own = {known.get('public_ip'), *known.get('never_let_in', []), *os.environ.get('ROOM22_OWN', '').split()}
     out = csv.writer(sys.stdout, lineterminator='\n')
     out.writerow(['IP', 'Categories', 'ReportDate', 'Comment'])
-    for row in abuse_rows(events(folder, int(days) if days and days.isdigit() else 1), {known.get('public_ip'), *known.get('never_let_in', [])}):
+    for row in abuse_rows(events(folder, int(days) if days and days.isdigit() else 1), own, left=left):
         out.writerow(row)
+    if left:
+        print('Left out because they are yours: %d address%s' % (len(left), 'es' * (len(left) > 1)), file=sys.stderr)

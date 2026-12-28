@@ -77,7 +77,7 @@ Each command also gets a plain sentence and its MITRE ATT&CK technique. Attacker
 | `room22 ring` | who holds the server, and the last fights |
 | `room22 visits`, `replay`, `timeline`, `families`, `report` | look at what was recorded |
 | `room22 cowrie 7` | the last 7 days in the JSON format of Cowrie, so tools made for Cowrie can read them |
-| `room22 abuse 1` | a list of attackers for AbuseIPDB. It is only printed: you decide if you send it |
+| `room22 abuse 1` | a list of attackers for AbuseIPDB, without the addresses that ever logged in to your real SSH: those are yours. It is only printed: you decide if you send it |
 
 **A bell for your phone.** `room22-bell` can send one short message when a person comes in. It is off until you give it an address. It is the only part with a way to the internet, so it knows only a time and a visit number.
 
@@ -139,7 +139,7 @@ attacker ──> systemd ──> front door ──────> pipe ──> sto
 `tests/probe.py` plays an attacker who already controls the program. It tries 67 ways out of the two rooms, and all of them are closed. While I built version 1 it found three real holes: the front door could be reset and used to call out, TCP Fast Open could do the same, and the program could talk to D-Bus.
 
 ```bash
-tests/run.sh       # 57 tests, about four minutes
+tests/run.sh       # 58 tests, about four minutes
 tests/escape.sh    # the ways out, needs sudo and systemd
 ```
 
