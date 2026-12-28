@@ -1,21 +1,21 @@
 # Room 22
 
-An SSH honeypot: a fake company server that lets bots in, records what they do, and explains it in plain words.
+An SSH honeypot: a fake company server that lets attackers in, records what they do, and explains it in plain words.
 
-![Replay of a test bot: it finds a fake rival coin miner, deletes it, and tries to install its own](docs/replay.svg)
+![Replay of a test attack: the attacker finds a fake rival coin miner, deletes it, and tries to install another one](docs/replay.svg)
 
-SSH uses port 22. In [my portfolio](https://portfolio.mohamedbrhir.com/) every skill has a room, so this one is Room 22: the room only bots enter.
+SSH uses port 22. In [my portfolio](https://portfolio.mohamedbrhir.com/) every skill has a room, so this one is Room 22: the room only attackers enter.
 
-**Status:** version 0.1. Tested with my own test bots, not on the internet yet.
+**Status:** version 0.1, open to the internet since 28 December 2026. The first real visitor came 12 seconds later.
 
 ## What it does
 
-- **Lets bots in slowly.** Weak passwords work after 1 to 3 tries. A strange random password never works, because attackers use one to test for traps.
+- **Lets attackers in slowly.** Weak passwords work after 1 to 3 tries. A strange random password never works, because some attackers use one to test for traps.
 - **Shows a different company every time.** Names, files, passwords and hardware come from a random seed.
 - **Never runs anything.** About 180 commands are imitated in Python. There is no real shell behind them.
-- **Remembers.** A bot that leaves its SSH key can come back with it. A bot that changes the password must use the new one.
+- **Remembers.** An attacker who leaves an SSH key can come back with it. One who changes the password must use the new one.
 - **Explains.** Commands get a plain sentence and their MITRE ATT&CK technique. Rules only, no AI.
-- **Groups bots into families** by their habits, not their address.
+- **Groups attackers into families** by their habits, not their address. Most are bots: programs that try server after server.
 - **Offers bait:** a fake password file, fake backups and a fake rival coin miner, to see who takes it.
 
 ## Try it
@@ -73,7 +73,7 @@ Do not open it to the internet without the locked room, and only on a server you
 | Built for this project | Used |
 |---|---|
 | Fake disk, company, shell and commands | [AsyncSSH](https://github.com/ronf/asyncssh) for the SSH protocol and encryption (EPL-2.0 or GPL-2.0+) |
-| Recorder, replay, explanations, bot families | [MITRE ATT&CK](https://attack.mitre.org/) names and numbers |
+| Recorder, replay, explanations, attacker families | [MITRE ATT&CK](https://attack.mitre.org/) names and numbers |
 | Locked room and escape tests | systemd |
 | | [asciicast v2](https://docs.asciinema.org/manual/asciicast/v2/), an open format for recordings |
 | | Claude Code, as a coding assistant |
@@ -90,7 +90,7 @@ The idea of an SSH honeypot is not new: [Cowrie](https://github.com/cowrie/cowri
 
 ## Next
 
-1. Let real bots in, and publish what they do.
+1. Publish what real attackers do in it.
 2. Run it next to Cowrie for two weeks and publish the numbers.
 3. Build the room on my portfolio, with replays.
 

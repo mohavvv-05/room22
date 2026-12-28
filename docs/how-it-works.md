@@ -3,11 +3,11 @@
 ## The path of one visit
 
 ```
-bot ──> systemd (front door) ──> door.py ──> shell.py ──> commands.py
-                                    │            │
-                                record.py     disk.py + world.py
-                                    │
-                     explain.py, families.py, story.py
+attacker ──> systemd (front door) ──> door.py ──> shell.py ──> commands.py
+                                         │            │
+                                     record.py     disk.py + world.py
+                                         │
+                          explain.py, families.py, story.py
 ```
 
 | File | Its job in one sentence |
@@ -20,12 +20,12 @@ bot ──> systemd (front door) ──> door.py ──> shell.py ──> comman
 | `door.py` | The SSH server: who gets in, and what is refused. |
 | `record.py` | Writes events and recordings, with a daily limit. |
 | `explain.py` | Says what a command is for. |
-| `families.py` | Groups bots with the same habits. |
+| `families.py` | Groups attackers with the same habits. |
 | `story.py` | Shows visits, replays and reports in the terminal. |
 
 ## Questions and answers
 
-**What happens when a bot types `rm -rf /`?**
+**What happens when an attacker types `rm -rf /`?**
 Nothing real. `rm` is a Python function here. It marks files as deleted on that visitor's layer. Other visitors still see them.
 
 **How do you know nothing real is touched?**
@@ -43,7 +43,7 @@ The line `for x in (` made the reader loop for ever and fill the memory. One sho
 **How could someone recognise a honeypot?**
 By its default names, by a password that works at once, or by small differences in how it speaks SSH. One test compares Room 22 with a real OpenSSH. It showed names that only the library used, and they are gone now.
 
-**How do you decide that two bots are the same family?**
+**How do you decide that two attackers are the same family?**
 The program replaces what changes every time: addresses, links, keys, numbers. Then it compares the words that are left, and their order. If at least 60% is the same, it is one family.
 
 **Why not use Cowrie?**
