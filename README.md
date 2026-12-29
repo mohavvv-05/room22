@@ -84,7 +84,7 @@ Each command also gets a plain sentence and its MITRE ATT&CK technique. Attacker
 | `room22 ring` | who holds the server, and the last fights |
 | `room22 visits`, `replay`, `timeline`, `families`, `report` | look at what was recorded |
 | `room22 why`, `why ID` | why they left, with the proof and how sure that is: wrong password, their own clock ran out, another attacker, a limit, only an exam |
-| `room22 gaps` | what attackers asked for and Room 22 cannot do yet, the most wanted first |
+| `room22 gaps` | what attackers asked for and Room 22 cannot do yet, the most wanted first. Your own visits do not count |
 | `room22 cowrie 7` | the last 7 days in the JSON format of Cowrie, so tools made for Cowrie can read them |
 | `room22 abuse 1` | a list of attackers for AbuseIPDB. Each line says how sure we are. Weak proof, old addresses, addresses from your last list, Tor exits (when you add a list of them) and your own addresses stay out. It is only printed: you decide if you send it |
 | `room22 iocs 7` | files, links, mining pools, wallets and keys of attackers, each with how sure we are |
@@ -149,7 +149,7 @@ attacker ──> systemd ──> front door ──────> pipe ──> sto
 `tests/probe.py` plays an attacker who already controls the program. It tries 67 ways out of the two rooms, and all of them are closed. While I built version 1 it found three real holes: the front door could be reset and used to call out, TCP Fast Open could do the same, and the program could talk to D-Bus.
 
 ```bash
-tests/run.sh       # 79 tests, about six minutes
+tests/run.sh       # 100 tests, about nine minutes
 tests/escape.sh    # the ways out, needs sudo and systemd
 ```
 

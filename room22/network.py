@@ -47,6 +47,10 @@ def to_shell(sh, io):
     return not after or bool(re.match(r'(?:sudo |nohup |/\S*/|env )*(?:ba|da|z|k)?sh\b|python|perl|php|crontab', after[0] or 'sh'))
 
 
+PUBLIC = {'1.1.1.1', '1.0.0.1', '8.8.8.8', '8.8.4.4', '9.9.9.9', '208.67.222.222', '208.67.220.220'}       # everybody knows these, and that they have no files
+MOVED = '<html>\r\n<head><title>301 Moved Permanently</title></head>\r\n<body>\r\n<center><h1>301 Moved Permanently</h1></center>\r\n<hr><center>cloudflare</center>\r\n</body>\r\n</html>\r\n'
+
+
 def ask_web(sh, url, tool, io=None):
     """(status, headers, Node) for a web address. Nothing is sent."""
     full = url if '://' in url else 'http://' + url
@@ -65,6 +69,11 @@ def ask_web(sh, url, tool, io=None):
                 body = (co.owner or 'AS64500 Example Hosting') + '\n' if full.endswith('/org') else body
             return 200, 'text/plain', Node('f', body)
         sh.delay += 4                            # the owner did not tell us our address: say nothing wrong
+        raise DiskError('Failed to connect to %s port %s: Connection timed out' % (host, 443 if full[:5] == 'https' else 80))
+    if host in PUBLIC:
+        if host[:2] == '1.' and full[:3] != 'ftp' and full[:4] != 'tftp':
+            return (404, 'cloudflare', Node('f', NGINX404.replace('nginx/1.18.0 (Ubuntu)', 'cloudflare'))) if tool in ('wget', 'busybox wget') else (301, 'cloudflare', Node('f', MOVED))
+        sh.delay += 4
         raise DiskError('Failed to connect to %s port %s: Connection timed out' % (host, 443 if full[:5] == 'https' else 80))
     if sh.guest and sh.guest.person:             # people meet the company's proxy, programs get their file
         return 403, 'squid', Node('f', SQUID % (full[:200], full[:200]))
@@ -131,7 +140,7 @@ def wget(sh, args, io):
         try:
             status, server, node = ask_web(sh, url, 'wget', io if str(flags.get('O', '')) == '-' else None)
         except DiskError as e:
-            io.err('--%s--  %s\nConnecting to %s... failed: Connection refused.\n' % (time.strftime('%F %T', time.gmtime(began)), full, host_of(full)))
+            io.err('--%s--  %s\nConnecting to %s... failed: Connection %s.\n' % (time.strftime('%F %T', time.gmtime(began)), full, host_of(full), 'timed out' if 'timed out' in str(e) else 'refused'))
             return 4
         name = name_of(full) or 'index.html'
         out = str(flags.get('O', '')) or posixpath.join(str(flags.get('P', '')), name)
@@ -158,6 +167,43 @@ def wget(sh, args, io):
     return code
 
 
+def busybox_wget(sh, args, io):
+    """BusyBox has its own small wget, and Telnet attackers use only that one."""
+    flags, rest = options(args, 'OTPUYot')
+    if not rest:
+        io.err('BusyBox v1.30.1 (Ubuntu 1:1.30.1-4ubuntu6.5) multi-call binary.\n\nUsage: wget [-c|--continue] [--spider] [-q|--quiet] [-O|--output-document FILE]\n\t[--header \'header: value\'] [-Y|--proxy on/off] [-P DIR]\n\t[-S|--server-response] [-U|--user-agent AGENT] [-T SEC] URL...\n\nRetrieve files via HTTP or FTP\n')
+        return 1
+    quiet, out = 'q' in flags or 'quiet' in flags, str(flags.get('O') or flags.get('output-document') or '')
+    for url in rest[:5]:
+        full = url if '://' in url else 'http://' + url
+        host = host_of(full)
+        where = host if re.search(r':\d+$', host) else '%s:%d' % (host, 443 if full[:5] == 'https' else 21 if full[:3] == 'ftp' else 80)
+        name = out or posixpath.join(str(flags.get('P', '')), name_of(full) or 'index.html')
+        say = lambda text: None if quiet else io.err(text)
+        say('Connecting to %s (%s)\n' % (host, where))
+        if not out and 'spider' not in flags and sh.layer.raw(sh.path(name)) is not None and 'c' not in flags:
+            io.err("wget: can't open '%s': File exists\n" % name)
+            return 1
+        try:
+            status, _, node = ask_web(sh, url, 'busybox wget', io if name == '-' else None)
+        except DiskError as e:
+            io.err("wget: can't connect to remote host (%s): Connection %s\n" % (host.split(':')[0], 'timed out' if 'timed out' in str(e) else 'refused'))
+            return 1
+        if status != 200:
+            io.err('wget: server returned error: HTTP/1.1 %d %s\n' % (status, {301: 'Moved Permanently', 403: 'Forbidden', 404: 'Not Found'}[status]))
+            return 1
+        if 'spider' in flags:
+            continue
+        size = node.length()
+        say('%-20.20s 100%% |%s| %5s  0:00:00 ETA\n' % (posixpath.basename(name) or name, '*' * 32, size if size < 100000 else '%dk' % (size // 1024)))
+        if name == '-':
+            io.out(node.text())
+        else:
+            node.mtime, node.uid = sh.now(), sh.uid
+            sh.layer.put(sh.path(name), node)
+    return 0
+
+
 @program('curl')
 def curl(sh, args, io):
     flags, rest = options(['-o' if a == '--output' else a for a in args], 'oAHdXuTmexbcFwK')
@@ -181,7 +227,7 @@ def curl(sh, args, io):
         if status >= 400 and ('f' in flags or 'fail' in flags):
             io.err('' if 's' in flags and 'S' not in flags else 'curl: (22) The requested URL returned error: %d\n' % status)
             return 22
-        head = 'HTTP/1.1 %d %s\nServer: %s\nDate: %s\nContent-Type: text/html\nContent-Length: %d\nConnection: keep-alive\n\n' % (status, {200: 'OK', 403: 'Forbidden', 404: 'Not Found'}[status], server if server in ('nginx', 'Apache', 'squid') else 'nginx', time.strftime('%a, %d %b %Y %H:%M:%S GMT', time.gmtime(sh.now())), node.length())
+        head = 'HTTP/1.1 %d %s\nServer: %s\nDate: %s\nContent-Type: text/html\nContent-Length: %d\nConnection: keep-alive\n\n' % (status, {200: 'OK', 301: 'Moved Permanently', 403: 'Forbidden', 404: 'Not Found'}[status], server if server in ('nginx', 'Apache', 'squid', 'cloudflare') else 'nginx', time.strftime('%a, %d %b %Y %H:%M:%S GMT', time.gmtime(sh.now())), node.length())
         if out:
             node.mtime, node.uid = sh.now(), sh.uid
             sh.layer.put(sh.path(out), node)

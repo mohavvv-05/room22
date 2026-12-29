@@ -5,6 +5,7 @@ They all read the same facts (world.py, living.py), so "ps", "ss",
 """
 import posixpath
 import calendar
+import fnmatch
 import re
 import time
 
@@ -814,10 +815,30 @@ def journal_text(sh, lines):
     return ''.join('%s %s %s: %s\n' % (stamp(t, '%b %d %H:%M:%S'), sh.world.host, p, x) for t, p, x in lines)
 
 
+# Services that only work now and then, and the clocks that start them: name -> (seconds between two times, second of the first)
+IDLE = {'apt-daily': 'Daily apt download activities', 'apt-daily-upgrade': 'Daily apt upgrade and clean activities', 'e2scrub_all': 'Online ext4 Metadata Check for All Filesystems', 'emergency': 'Emergency Shell', 'fstrim': 'Discard unused blocks on filesystems from /etc/fstab',
+        'logrotate': 'Rotate log files', 'man-db': 'Daily man-db regeneration', 'rescue': 'Rescue Shell', 'systemd-tmpfiles-clean': 'Cleanup of Temporary Directories'}
+TIMERS = {'apt-daily': (43200, 20520), 'apt-daily-upgrade': (86400, 23460), 'e2scrub_all': (604800, 270600), 'fstrim': (604800, 345600), 'dnf-makecache': (3600, 1260), 'logrotate': (86400, 0), 'man-db': (86400, 1980), 'systemd-tmpfiles-clean': (86400, 50400)}
+
+
+def idle(sh):
+    debian = sh.world.system.family == 'debian'
+    return {n: t for n, t in IDLE.items() if debian or n in ('emergency', 'rescue', 'fstrim', 'systemd-tmpfiles-clean')} | ({} if debian else {'dnf-makecache': 'dnf makecache'})
+
+
+def span(seconds):
+    """1h 5min, like systemctl"""
+    d, h, m = seconds // 86400, seconds // 3600 % 24, seconds // 60 % 60
+    return '%d days' % d if d > 1 else '%d day %dh' % (d, h) if d else '%dh %dmin' % (h, m) if h else '%dmin' % m if m else '%ds' % seconds
+
+
 @program('systemctl', 'service')
 def systemctl(sh, args, io):
+    args = re.sub(r'\0--(type|state)\0(?=[a-z])', r'\0--\1=', '\0'.join(args)).split('\0')       # "--type service" is "--type=service"
     flags, words = options(args, 'tn')
     color = sh.tty and io.o is sh.normal
+    for quiet in ('no-pager', 'plain', 'full', 'l', 'q', 'quiet', 'no-ask-password', 'system'):       # these change nothing here
+        flags.get(quiet)
     if args[0] == 'service':
         if '--status-all' in args:
             io.out(''.join(' [ + ]  %s\n' % u.split('.')[0] for u in sorted(sh.world.services) if '@' not in u))
@@ -825,18 +846,33 @@ def systemctl(sh, args, io):
         words = [words[1], words[0]] if len(words) > 1 else words
     verb, names = (words[0], words[1:]) if words else ('list-units', [])
     if verb in ('list-units', 'list-unit-files'):
-        rows = []
-        for u, s in sorted(sh.world.services.items()):
-            on = state(sh, s)[0]
-            if verb == 'list-units' and on and 'failed' not in flags:
-                rows.append([u, 'loaded', 'active', 'running', s['about']])
-            elif verb == 'list-unit-files':
-                rows.append([u, 'enabled', 'enabled'])
+        rows, whole = [], 'a' in flags or 'all' in flags
+        kinds, states = (str(flags.get(x, '')).split(',') for x in ('type', 'state'))
+        kinds = [k for k in kinds + str(flags.get('t', '')).split(',') if k]
+        for u, s in sorted({**sh.world.services, **({n + '.service': {'about': t, 'idle': True} for n, t in idle(sh).items()} if whole or verb == 'list-unit-files' else {})}.items()):
+            on = not s.get('idle') and state(sh, s)[0]
+            if kinds and 'service' not in kinds or names and not any(fnmatch.fnmatchcase(u, n if '.' in n else n + '.service') for n in names):
+                continue
+            if verb == 'list-unit-files':
+                rows.append([u, 'static' if s.get('idle') else 'enabled', 'enabled'])
+            elif 'failed' not in flags and (on or whole or states != ['']) and (states == [''] or {'active', 'running'} & set(states) and on or {'inactive', 'dead'} & set(states) and not on):
+                rows.append([u, 'loaded', 'active' if on else 'inactive', 'running' if on else 'dead', s['about']])
+        if 'no-legend' in flags:
+            io.out(table([['  ' * (verb == 'list-units') + r[0]] + r[1:] for r in rows], gap=1))
+            return 0
         io.out(table([['  UNIT' if verb == 'list-units' else 'UNIT FILE'] + (['LOAD', 'ACTIVE', 'SUB', 'DESCRIPTION'] if verb == 'list-units' else ['STATE', 'VENDOR PRESET'])] + [['  ' * (verb == 'list-units') + r[0]] + r[1:] for r in rows], gap=1))
         io.out('\nLOAD   = Reflects whether the unit definition was properly loaded.\nACTIVE = The high-level unit activation state, i.e. generalization of SUB.\nSUB    = The low-level unit activation state, values depend on unit type.\n\n%d loaded units listed.%s\n' %
-               (len(rows), ' Pass --all to see loaded but inactive units, too.\nTo show all installed unit files use \'systemctl list-unit-files\'.' if rows else '') if verb == 'list-units' else '\n%d unit files listed.\n' % len(rows))
+               (len(rows), ('' if whole else ' Pass --all to see loaded but inactive units, too.') + '\nTo show all installed unit files use \'systemctl list-unit-files\'.' if rows else '') if verb == 'list-units' else '\n%d unit files listed.\n' % len(rows))
         return 0
-    if verb in ('daemon-reload', 'daemon-reexec', 'reset-failed') or verb == 'list-timers':
+    if verb == 'list-timers':
+        now, rows = int(sh.now()), []
+        for name, (every, at) in ((n, t) for n, t in TIMERS.items() if n in idle(sh)):
+            last = (now - at) // every * every + at
+            left, ago_ = last + every - now, now - last
+            rows.append([last + every, stamp(last + every, '%a %F %T UTC'), span(left) + ' left', stamp(last, '%a %F %T UTC'), span(ago_) + ' ago', name + '.timer', name + '.service'])
+        io.out(table([['NEXT', 'LEFT', 'LAST', 'PASSED', 'UNIT', 'ACTIVATES']] + [r[1:] for r in sorted(rows)], gap=1) + '\n%d timers listed.\n%s' % (len(rows), '' if 'a' in flags or 'all' in flags else 'Pass --all to see loaded but inactive timers, too.\n'))
+        return 0
+    if verb in ('daemon-reload', 'daemon-reexec', 'reset-failed'):
         return 0
     if verb in ('reboot', 'poweroff', 'halt'):
         return reboot(sh, [verb], io)
@@ -958,22 +994,74 @@ def modprobe(sh, args, io):
 
 @program('sysctl', at='/usr/sbin')
 def sysctl(sh, args, io):
-    flags, rest = options(args, 'p')
-    names = rest or [f[10:].replace('/', '.') for f in sh.world.disk.nodes if f.startswith('/proc/sys/') and sh.world.disk.nodes[f].kind == 'f'] if 'a' in flags or rest else []
-    for name in names:
+    flags, rest = options(args, 'r')
+    quiet, skip = 'q' in flags or 'quiet' in flags, 'e' in flags or 'ignore' in flags
+    only, code = 'n' in flags or 'values' in flags, 0
+    if 'p' in flags or 'load' in flags or 'system' in flags:              # the settings from a file
+        files = rest or [flags['load']] if isinstance(flags.get('load'), str) or rest else ['/etc/sysctl.conf']
+        if 'system' in flags:
+            files = ['/etc/sysctl.d/' + n for n in sorted(sh.layer.list('/etc/sysctl.d')) if n.endswith('.conf')] + ['/etc/sysctl.conf']
+        rest = []
+        for name in files:
+            node = sh.layer.raw(sh.path(name))
+            if 'system' in flags:
+                io.out('* Applying %s ...\n' % name)
+            if node is None:
+                io.err('sysctl: cannot open "%s": No such file or directory\n' % name)
+                return 255
+            rest += [re.sub(r'\s*=\s*', '=', x.strip(), count=1) for x in node.text(sh).split('\n') if '=' in x and x.strip()[0] not in '#;'][:200]
+    elif 'a' in flags or 'A' in flags or 'all' in flags:
+        rest = [f[10:].replace('/', '.') for f in sh.world.disk.nodes if f.startswith('/proc/sys/') and sh.world.disk.nodes[f].kind == 'f']
+    elif not rest:
+        io.err('sysctl: no variables specified\nTry `sysctl --help\' for more information.\n' if 'w' in flags or 'write' in flags else '\nUsage:\n sysctl [options] [variable[=value] ...]\n\nFor more details see sysctl(8).\n')
+        return 1
+    for name in rest:
         k, eq, v = name.partition('=')
         path = '/proc/sys/' + k.strip().replace('.', '/')
         node = sh.layer.raw(path)
-        if node is None:
-            io.err('sysctl: cannot stat %s: No such file or directory\n' % path)
-            return 255
-        if eq:
-            if sh.uid:
-                io.err('sysctl: permission denied on key "%s"\n' % k)
-                return 255
-            sh.layer.change(path, data=v.strip() + '\n')
-        value = (v.strip() if eq else node.text(sh).strip())
-        io.out(value + '\n' if 'n' in flags else '%s = %s\n' % (k.strip(), value))
+        if ('w' in flags or 'write' in flags) and not eq:
+            io.err('sysctl: "%s" must be of the form name=value\n' % k)
+            code = 1
+        elif node is None:
+            if not skip:
+                io.err('sysctl: cannot stat %s: No such file or directory\n' % path)
+                code = 255
+        elif eq and sh.uid:
+            io.err('sysctl: permission denied on key "%s"%s\n' % (k.strip(), ', ignoring' if skip else ''))
+            code = code if skip else 255
+        else:
+            if eq:
+                sh.layer.change(path, data=v.strip() + '\n')
+            value = v.strip() if eq else node.text(sh).strip()
+            if 'N' in flags or 'names' in flags:
+                io.out(k.strip() + '\n')
+            elif not (eq and quiet):
+                io.out(value + '\n' if only else '%s = %s\n' % (k.strip(), value))
+    return code
+
+
+@program('wrmsr', 'rdmsr', at='/usr/sbin', on='gpu')
+def msr(sh, args, io):
+    """Miners change a setting of the processor to go faster. A virtual machine says no, and that is what this one is."""
+    flags, rest = options(args, 'pf')
+    write = args[0] == 'wrmsr'
+    if len(rest) < 1 + write:
+        io.err('Usage: wrmsr [options] regno value...\n' if write else 'Usage: rdmsr [options] regno\n')
+        return 127
+    try:
+        reg, value = int(rest[0], 0), int(rest[1], 0) if write else 0
+    except ValueError:
+        io.err('%s: %s is not a number\n' % (args[0], rest[-1][:40]))
+        return 127
+    cpu = '0' if 'a' in flags else str(flags.get('p', '0'))
+    if sh.uid:
+        io.err('%s: open: Permission denied\n' % args[0])
+        return 127
+    if not cpu.isdigit() or int(cpu[:9]) >= sh.world.cores:
+        io.err('%s: No CPU %s\n' % (args[0], cpu[:9]))
+        return 2
+    io.err('wrmsr: CPU %s cannot set MSR 0x%08x to 0x%016x\n' % (cpu, reg & 0xffffffff, value & (1 << 64) - 1) if write else 'rdmsr: CPU %s cannot read MSR 0x%08x\n' % (cpu, reg & 0xffffffff))
+    return 4
 
 
 @program('sshd', at='/usr/sbin')

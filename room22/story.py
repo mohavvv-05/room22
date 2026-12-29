@@ -36,11 +36,16 @@ def count(n, word):
     return '%d %s' % (n, word if n == 1 else word + ('es' if word[-1] == 's' else 's'))
 
 
+def lasted(v):
+    """Nobody said goodbye yet: they are inside, or Room 22 was started again."""
+    return '%.0f s' % v['seconds'] if not v['open'] else 'still here' if time.time() - v['t'] < 3700 else 'cut off'
+
+
 def visits(folder, *_, only=None):
     for v in [v for v in gather(events(folder)) if (v['commands'] or v['uploads']) and (only is None or v['person'] == only)][-40:]:
         first = v['commands'][0] if v['commands'] else 'sent a file: ' + str(v['uploads'][0]['name'])
-        print('%s%s%s  %s  %-15s  %s  %12s  %5.0f s  %s' % (B, v['id'], X, time.strftime('%d %b %H:%M', time.gmtime(v['t'])), v['ip'], WHO[v['person']],
-                                                                   count(len(v['commands']), 'command'), v['seconds'], safe(first).split('\n')[0][:60]))
+        print('%s%s%s  %s  %-15s  %s  %12s  %10s  %s' % (B, v['id'], X, time.strftime('%d %b %H:%M', time.gmtime(v['t'])), v['ip'], WHO[v['person']],
+                                                                   count(len(v['commands']), 'command'), lasted(v), safe(first).split('\n')[0][:60]))
 
 
 def people(folder, *_):

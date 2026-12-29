@@ -371,7 +371,7 @@ class Ring:
         self.traces.remove(t)
         self.changed()
         self.evict(t)
-        if t.ip != guest.ip:
+        if t.ip != guest.ip and (t.kind != 'file' or t.size):       # an empty test file is nothing to fight for
             self.robbed.setdefault(t.ip, []).append((t.kind, t.name, guest.ip))
             if len(self.robbed) > 500:
                 self.robbed.pop(next(iter(self.robbed)))

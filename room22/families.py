@@ -68,7 +68,7 @@ def visits(events):
                                      'user': '', 'password': '', 'hassh': None, 'client': '', 'urls': [], 'bait': [], 'keys': [],
                                      'rival': False, 'unknown': [], 'tunnels': 0, 'in': False,
                                      'person': None, 'uploads': [], 'moves': [], 'looks': [], 'took': [], 'why': '', 'shared': 0,
-                                     'tools': [], 'won': [], 'thrown': False})
+                                     'tools': [], 'won': [], 'thrown': False, 'open': True})
         k = e['ev']
         if k == 'command':
             v['commands'].append(e['text'])
@@ -109,7 +109,7 @@ def visits(events):
         elif k == 'shared':
             v['shared'] += 1
         elif k == 'close':
-            v['seconds'], v['why'] = e['seconds'], e.get('why', '')
+            v['seconds'], v['why'], v['open'] = e['seconds'], e.get('why', ''), False
     return list(out.values())
 
 

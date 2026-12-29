@@ -19,6 +19,7 @@ import asyncssh
 from .apps import Ask, Key, Rest, Stop, Sub
 from .own import past
 from .disk import Guest
+from .families import shape
 from .greet import greeting, owner_comes_home
 from .keyboard import Editor, Rhythm, complete, next_key
 from .parse import Incomplete, ShellSyntax
@@ -294,7 +295,7 @@ class Session:
         self.sh = Shell(w, self.guest.layer(w), self.visit.user or 'root', self.note, self.tty, conn.get_extra_info('peername')[:2], self.guest)
         self.home = self.sh
         self.editor, self.rhythm = Editor(), Rhythm()
-        self.typed, self.at, self.eof = '', 0, False
+        self.typed, self.at, self.eof, self.lines = '', 0, False, set()
         self.guest.visit, self.guest.note = self.visit.id, self.visit.event
         self.decoder = codecs.getincrementaldecoder('utf-8')('surrogateescape')
         self.began = time.time()
@@ -320,6 +321,11 @@ class Session:
             if person is not None:
                 self.visit.person = self.guest.person = person
                 self.visit.event('person', yes=person, why=why)
+
+    def script(self):
+        """The same long list of commands from another address is the same program, so the same gang."""
+        lines = {shape(x) for x in self.lines} if self.visit.person is not True and len(self.lines) >= 10 else ()
+        return 'script:' + hashlib.sha256('\n'.join(sorted(lines)).encode('utf-8', 'replace')).hexdigest()[:32] if len(lines) >= 10 else ''
 
     def throw_out(self):
         """Another attacker killed this shell. The connection closes, like on a real server."""
@@ -542,6 +548,8 @@ class Session:
         """Run one line and show the answer."""
         v = self.visit
         v.commands += 1
+        if len(self.lines) < 80:
+            self.lines.add(line.strip()[:400])
         v.frame('m', line.strip()[:4000])
         self.note('command', text=line.strip()[:4000], n=v.commands, **({'as': sh.user} if sh.user != (v.user or 'root') else {}))
         if v.commands > self.room.set['max_commands']:
@@ -772,6 +780,9 @@ async def enter(room, process):
     finally:
         s.judge()
         if room.ring:
+            script = s.script()
+            if script:
+                room.ring.join(v.ip, script)
             room.ring.leave(s)
             room.save(True)
         try:

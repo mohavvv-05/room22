@@ -40,7 +40,7 @@ case "$1" in
     echo "Telnet:     $(systemctl is-active room22-telnet.socket), bell: $(systemctl is-active room22-bell.timer)"
     echo "Recordings: $(du -sh /var/lib/private/room22 | cut -f1)" ;;
   visits|people|replay|timeline|families|report|uploads|company|sample|live|ring|cowrie|abuse|iocs|why|gaps)
-    case "$1" in abuse|iocs) ROOM22_OWN=$(mine | tr '\n' ' '); export ROOM22_OWN ROOM22_LISTED="${ROOM22_MINE:-/var/lib/room22-mine}/listed" ;; esac
+    case "$1" in abuse|iocs|gaps) ROOM22_OWN=$(mine | tr '\n' ' '); export ROOM22_OWN ROOM22_LISTED="${ROOM22_MINE:-/var/lib/room22-mine}/listed" ;; esac
     cd /opt/room22 && PYTHONDONTWRITEBYTECODE=1 exec .venv/bin/python -m room22 "$@" --data /var/lib/private/room22 ;;
   telnet)
     case "$2" in

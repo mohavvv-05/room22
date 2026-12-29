@@ -9,6 +9,7 @@ it is one.
 "room22 gaps" is the list of things to build next: commands that we do not
 have, commands that only do as if, and options that no code looks at.
 """
+import calendar
 import collections
 import re
 import sys
@@ -138,12 +139,22 @@ def why(folder, id_=None, *_):
     print('\nOne visit, with its end: sudo room22 why ID')
 
 
-def missing(all_events):
-    """[(kind, name, how often, from how many addresses, an example, do we have it now)], the most wanted first."""
+# What an older version could not do yet. It comes back on the list when it happens again after this day.
+SOLVED = {'took too long': '2026-12-29 03:15', 'systemctl --all': '2026-12-29 23:22', 'sysctl -w': '2026-12-29 23:22'}
+ROUTER = re.compile(r'/(ip|system|interface|user|tool|export|routing|file|log)$')      # words of MikroTik routers: a Linux does not have them either
+
+
+def missing(all_events, own=()):
+    """[(kind, name, how often, from how many addresses, an example, solved now)], the most wanted first.
+
+    Your own visits do not count, and neither does what no real server has."""
+    from .export import LOCAL
     seen = {}
     for e in all_events:
         kind = {'unknown': 'no such command', 'bug': 'our mistake', 'limit': 'a limit'}.get(e['ev']) or e['ev'] == 'gap' and {'option': 'option ignored', 'command': 'no such command'}.get(e.get('what'), 'only pretends')
-        if not kind:
+        if not kind or e.get('ip') in own or LOCAL.match(e.get('ip') or ''):
+            continue
+        if kind == 'no such command' and ROUTER.match(e.get('name', '')):
             continue
         if kind == 'no such command' and OWN.match(e.get('name', '')):
             kind = 'their own file'                          # it never arrived, or another attacker removed it
@@ -154,20 +165,29 @@ def missing(all_events):
             name += ' ' + e.get('how', '')
         if kind == 'a limit':
             name = e['why']
-        row = seen.setdefault((kind, name[:80]), [0, set(), e.get('id', '')])
+        row = seen.setdefault((kind, name[:80]), [0, set(), '', 0])
         row[0] += 1
         row[1].add(e.get('ip'))
-        row[2] = e.get('id', '')
+        row[2:] = e.get('id', ''), max(row[3], e['t'])
     from .commands import COMMANDS
-    now = lambda kind, name: kind == 'no such command' and name.split()[0].rsplit('/', 1)[-1] in COMMANDS
-    return sorted(((k, n, many, len(ips), id_, now(k, n)) for (k, n), (many, ips, id_) in seen.items()), key=lambda r: (r[5], r[0] == 'their own file', -r[3], -r[2]))
+    day = lambda name: calendar.timegm(time.strptime(SOLVED[name], '%Y-%m-%d %H:%M')) if name in SOLVED else 0
+    now = lambda kind, name, last: kind == 'no such command' and name.split()[0].rsplit('/', 1)[-1] in COMMANDS or last < day(name)
+    return sorted(((k, n, many, len(ips), id_, now(k, n, last)) for (k, n), (many, ips, id_, last) in seen.items()), key=lambda r: (r[5], r[0] == 'their own file', -r[3], -r[2]))
 
 
 def gaps(folder, *_):
-    rows = missing(events(folder, 30))
+    from .export import yours
+    rows = missing(events(folder, 30), yours(folder))
+    open_, theirs = ([r for r in rows if not r[5] and (r[0] == 'their own file') == x] for x in (False, True))
     print('%sWhat attackers asked for and did not really get%s (30 days)\n' % (B, X))
-    print('  addresses  times  what             name')
-    for kind, name, many, ips, id_, now in rows[:60]:
-        print('%s%11d%7d  %-15s  %s%s%s' % (D if now else '', ips, many, kind, safe(name), '  (it exists now)' if now else '', X) + '  %s%s%s' % (D, id_, X))
-    if not rows:
+    if open_:
+        print('  addresses  times  what             name')
+    for kind, name, many, ips, id_, _ in open_[:60]:
+        print('%11d%7d  %-15s  %s  %s%s%s' % (ips, many, kind, safe(name), D, id_, X))
+    if not open_:
         print('  nothing')
+    done = [safe(r[1]) for r in rows if r[5]]
+    if done:
+        print('\n%sSolved since they asked: %s%s' % (D, ', '.join(done[:40]), X))
+    if theirs:
+        print('%sTheir own files that never arrived, or that somebody removed: %s%s' % (D, ', '.join('%s (%s)' % (safe(r[1]), r[4]) for r in theirs[:12]), X))

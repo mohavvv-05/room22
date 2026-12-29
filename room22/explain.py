@@ -56,6 +56,7 @@ RULES = [(key, re.compile(p, re.I | re.S), goal, tech, say) for key, p, goal, te
     ('chmod', r'chmod\s+(-R\s+)?(\+x|a\+x|u\+x|0?7[0-7]{2})', 'bring', 'T1222.002', 'Makes a file ready to run.'),
     ('lock', r'\bch(attr|own)\b|\blockr\b', 'stay', 'T1222.002', 'Locks or unlocks files, so others cannot change them.'),
     ('rival', START + r'(wc|ls|cat|file|head|strings|stat|md5sum|sha256sum)\b[^;|&\n]*(kdevtmpfsi|kinsing|xmrig)', 'look', 'T1083', 'Examines the coin miner of another attacker.'),
+    ('tune', r'\b(wr|rd)msr\b|nr_hugepages', 'money', 'T1496.001', 'Prepares the processor and the memory for a coin miner.'),
     ('miner', r'xmrig|minerd|stratum\+|kdevtmpfsi|kinsing|cryptonight|\bminer\b|\[Mm\]iner|nanopool|supportxmr', 'money', 'T1496.001', 'Looks for coin miners, or starts one.'),
     ('gpu', r'nvidia-smi|lspci.*(VGA|3D)|(VGA|3D).*lspci', 'money', 'T1082', 'Looks for a graphics card, which is worth money for mining.'),
     ('kill', r'\b(pkill|killall|kill)\b', 'fight', 'T1489', 'Stops other programs, often those of a rival attacker.'),

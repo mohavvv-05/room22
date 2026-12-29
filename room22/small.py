@@ -9,6 +9,7 @@ import textwrap
 import time
 
 from .commands import COMMANDS, options, program
+from .network import busybox_wget
 
 BUSYBOX = ('[ [[ acpid adjtimex ar arch arp arping ash awk basename bc blkdiscard blockdev brctl bunzip2 busybox bzcat bzip2 cal cat chgrp chmod chown chpasswd chroot chvt clear cmp cp cpio crond crontab cttyhack cut date dc dd '
            'deallocvt depmod devmem df diff dirname dmesg dnsdomainname dos2unix dpkg dpkg-deb du dumpkmap dumpleases echo ed egrep env expand expr factor fallocate false fatattr fdisk fgrep find fold free freeramdisk fsfreeze fstrim '
@@ -45,6 +46,8 @@ def busybox(sh, args, io):
         if args[1] == '--install':
             return 0
         if args[1] in BUSYBOX:
+            if args[1] == 'wget':
+                return sh.guard(busybox_wget, ['busybox wget', *args[2:]], io)
             if args[1] in COMMANDS:
                 return sh.guard(COMMANDS[args[1]], args[1:], io)
             sh.event('gap', name='busybox ' + args[1], what='command')

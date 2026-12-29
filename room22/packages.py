@@ -17,7 +17,7 @@ SHOP = {
     'tmux': ('3.0a-2ubuntu0.4', 696, 'tmux'), 'python3-pip': ('20.0.2-5ubuntu1.11', 1036, 'pip3 pip'), 'docker.io': ('24.0.7-0ubuntu2~20.04.1', 150000, 'docker'), 'sshpass': ('1.06-1', 32, 'sshpass'), 'lsof': ('4.93.2+dfsg-1ubuntu0.20.04.1', 451, 'lsof'),
     'tcpdump': ('4.9.3-4ubuntu0.3', 1176, 'tcpdump'), 'jq': ('1.6-1ubuntu0.20.04.1', 101, 'jq'), 'unzip': ('6.0-25ubuntu1.2', 593, 'unzip'), 'zip': ('3.0-11build1', 638, 'zip'), 'masscan': ('2:1.0.5+ds1-2', 612, 'masscan'), 'hydra': ('9.0-1build1', 958, 'hydra'),
     'proxychains4': ('4.14-1', 92, 'proxychains4'), 'redis-tools': ('5:5.0.7-2ubuntu0.1', 1876, 'redis-cli'), 'mariadb-client': ('1:10.3.39-0ubuntu0.20.04.2', 5876, 'mysql mysqldump mariadb'), 'cron': ('3.0pl1-136ubuntu1', 251, 'crontab'),
-    'curl': ('7.68.0-1ubuntu2.25', 411, 'curl'), 'wget': ('1.20.3-1ubuntu2.1', 948, 'wget'), 'cpulimit': ('2.6-1', 33, 'cpulimit'), 'dnsutils': ('1:9.18.30-0ubuntu0.20.04.2', 240, 'dig nslookup host'), 'net-tools': ('1.60+git20180626', 864, 'netstat ifconfig'),
+    'msr-tools': ('1.3-3', 40, 'wrmsr rdmsr'), 'curl': ('7.68.0-1ubuntu2.25', 411, 'curl'), 'wget': ('1.20.3-1ubuntu2.1', 948, 'wget'), 'cpulimit': ('2.6-1', 33, 'cpulimit'), 'dnsutils': ('1:9.18.30-0ubuntu0.20.04.2', 240, 'dig nslookup host'), 'net-tools': ('1.60+git20180626', 864, 'netstat ifconfig'),
 }
 OWNER = {c: p for p, (_, _, cs) in reversed(SHOP.items()) for c in cs.split()}
 RED = {'nmap-ncat': 'ncat', 'python3-pip': 'python3-pip', 'epel-release': None, 'bind-utils': 'dnsutils', 'mariadb': 'mariadb-client'}

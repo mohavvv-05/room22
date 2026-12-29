@@ -340,15 +340,19 @@ class Rhythm:
     """Person or program? People type key by key, slowly and unevenly."""
 
     def __init__(self):
-        self.last, self.gaps, self.single, self.bulk = None, [], 0, 0
+        self.last, self.gaps, self.single, self.bulk, self.whole = None, [], 0, 0, False
 
     def note(self, text, now):
-        if len(text) <= 2 or text[0] == '\x1b' and len(text) < 7:
+        enter = text in ('\r', '\n', '\r\n')
+        if enter and self.whole and now - self.last < .3:    # a whole line, and its Enter in the next packet: Telnet programs do that
+            self.bulk += 1
+        elif len(text) <= 2 or text[0] == '\x1b' and len(text) < 7:
             self.single += 1
             if self.last is not None and now - self.last < 5 and len(self.gaps) < 400:
                 self.gaps.append(now - self.last)
         elif len(text) >= 4 and re.search(r'[\r\n]', text):
             self.bulk += 1
+        self.whole = len(text) >= 4 and not re.search(r'[\r\n\x1b]', text)
         self.last = now
 
     def verdict(self, used=()):
