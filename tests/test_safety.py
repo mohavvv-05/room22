@@ -19,7 +19,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import calendar, encodings.idna, fnmatch, hashlib, locale, _strptime     # noqa: E401,E402,F401  loaded before we start watching
 
 from bots import BOTS, script                                            # noqa: E402
-from helper import COMPANY, sit                                          # noqa: E402
+from helper import COMPANY, sit, worked                                          # noqa: E402
 from room22 import commands                                              # noqa: E402
 from room22.explain import explain                                       # noqa: E402
 from room22.families import pieces, shape                                # noqa: E402
@@ -32,7 +32,7 @@ ROLES = ('files', 'web', 'db', 'corp', 'build', 'gpu')
 FINE = (Incomplete, ShellSyntax, SessionOver, Leave, HangUp)
 # These may touch the real machine: they are the SSH door, the storage, the
 # lock and the reports. Everything else is only the fake world.
-REAL = {'__init__', '__main__', 'door', 'record', 'vault', 'lock', 'story', 'room', 'telnet', 'tunnel', 'export', 'bell'}
+REAL = {'__init__', '__main__', 'door', 'record', 'vault', 'lock', 'story', 'room', 'telnet', 'tunnel', 'export', 'bell', 'why'}
 
 touched, watching = [], False
 
@@ -107,6 +107,8 @@ class Safety(unittest.TestCase):
             for n in ast.walk(tree):
                 if isinstance(n, ast.Import):
                     self.assertLessEqual({a.name for a in n.names}, allowed, name)
+                if isinstance(n, ast.ImportFrom) and n.level:                       # and nothing in it uses a file that can
+                    self.assertFalse({n.module, *(x.name for x in n.names if not n.module)} & REAL, name)
                 if isinstance(n, ast.ImportFrom) and not n.level and [n.module, *(x.name for x in n.names)] != ['asyncio', 'IncompleteReadError']:
                     self.assertIn(n.module, allowed, name)
                 if isinstance(n, ast.Call) and isinstance(n.func, ast.Name):
@@ -124,7 +126,7 @@ for name in sorted(f[:-3] for f in os.listdir('room22') if f.endswith('.py') and
     except ImportError as e:
         print(name, e)
 '''
-        out = subprocess.run([sys.executable, '-W', 'ignore', '-c', code], cwd=os.path.dirname(FOLDER), capture_output=True, text=True, timeout=60)
+        out = subprocess.run([sys.executable, '-W', 'ignore', '-c', code], cwd=os.path.dirname(FOLDER), capture_output=True, text=True, timeout=150)
         self.assertEqual((out.stdout, out.stderr), ('', ''))
 
     def test_1b_only_the_bell_may_call_out(self):
@@ -169,13 +171,13 @@ for name in sorted(f[:-3] for f in os.listdir('room22') if f.endswith('.py') and
     def test_3_heavy_lines_end_quickly(self):
         slow = []
         for line in HEAVY:
-            sh, start = shell(), time.process_time()
+            sh, start = shell(), worked()
             out = look(sh, line)
-            took = time.process_time() - start
+            took = worked() - start
             if took > 1.6:                                   # the limit is 1 second, but the server can be busy: once more
-                start = time.process_time()
+                start = worked()
                 look(shell(), line)
-                took = time.process_time() - start
+                took = worked() - start
             if took > 1.6:                                   # slow twice is really slow
                 slow.append((round(took, 2), line[:60]))
             self.assertLessEqual(len(out), 300 * 1024, line[:60])

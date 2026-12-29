@@ -6,6 +6,7 @@ everything that could reach outside. What visitors do inside is in room.py.
 import asyncio
 import ctypes
 import ctypes.util
+import gc
 import hashlib
 import json
 import logging
@@ -62,7 +63,7 @@ HOST_KEYS = ['rsa-sha2-512', 'rsa-sha2-256', 'ssh-rsa', 'ecdsa-sha2-nistp256', '
 
 class Door(asyncssh.SSHServer):
     def __init__(self, room):
-        self.room, self.visit, self.counted, self.wrong = room, None, False, 0
+        self.room, self.visit, self.counted, self.wrong, self.keys = room, None, False, 0, {}
 
     def connection_made(self, conn):
         self.conn = conn
@@ -106,28 +107,40 @@ class Door(asyncssh.SSHServer):
         return False                             # Ubuntu and Debian switch it off, so the question is "root@host's password:"
 
     async def validate_password(self, username, password):
-        good = self.room.lets_in(self.ip, username, password)
+        no = self.room.why_not(self.ip, username, password)
+        good = not no
         self.visit.tries += 1
-        self.visit.event('login', user=username[:64], password=password[:128], ok=good)
+        self.visit.event('login', user=username[:64], password=password[:128], ok=good, **({'no': no} if no else {}))
         self.room.passed_on(self.visit, username, password)
         self.room.remember_login(self.ip, username, 'password', good)
         if good:
             self.visit.user, self.visit.password = username[:64], password[:128]
             return True
-        self.wrong += 1
         await asyncio.sleep(1.4 + os.urandom(1)[0] / 255)      # a real server is slow to say no
+        self.refused()
+        return False
+
+    def refused(self):
+        """Six wrong tries, passwords and keys together: a real server hangs up then."""
+        self.wrong += 1
         if self.wrong >= 6:
             self.conn.disconnect(asyncssh.DISC_PROTOCOL_ERROR, 'Too many authentication failures')
-        return False
 
     def validate_public_key(self, username, key):
         blob = key.export_public_key('openssh').split()[1].decode()
-        good = (blob in self.room.planted or bool(self.room.ring and self.room.ring.opens(blob, username))) and username in self.room.front.users
+        if (username, blob) in self.keys:                    # first they ask if we know it, then they sign: one try, not two
+            return self.keys[username, blob]
+        ring, known = self.room.ring, username in self.room.everyone(self.ip)
+        good = known and (ring.opens(blob, username) if ring else blob in self.room.planted)
+        self.keys[username, blob] = good
         self.visit.tries += 1
-        self.visit.event('login', user=username[:64], key=hashlib.sha256(blob.encode()).hexdigest()[:32], ok=good)
+        self.visit.event('login', user=username[:64], key=hashlib.sha256(blob.encode()).hexdigest()[:32], ok=good,
+                         **({} if good else {'no': 'nobody' if not known else 'removed' if blob in self.room.planted else 'no key'}))
         if good:
             self.visit.user = username[:64]
             self.room.remember_login(self.ip, username, 'publickey', True)
+        else:
+            self.refused()
         return good
 
     # --- inside ------------------------------------------------------------
@@ -271,6 +284,8 @@ async def serve(folder, settings=None, ready=None, locked=False):
     if locked:
         from .lock import lock
         room.warm_up()                                       # nothing may be read from the disk later
+        gc.collect()
+        gc.freeze()                                          # the fake machines stay: do not search them again and again
         shut = lock()
     room.line.event('open', version=__import__('room22').__version__, front=room.set['front'], landlock=shut, mac=not MISSING)
     if ready:

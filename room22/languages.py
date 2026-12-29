@@ -70,6 +70,20 @@ def value(text, names):
     return None
 
 
+def told(sh, perl):
+    """What people print to learn where they are: expression -> answer."""
+    w, s = sh.world, sh.world.system
+    if perl:
+        a, b, c = s.perl.split('.')
+        return {'$^V': 'v' + s.perl, '$]': '%s.%03d%03d' % (a, int(b), int(c)), '$^O': 'linux', '$$': str(sh.current), '$<': str(sh.uid), '$>': str(sh.uid)}
+    glibc = {'ubuntu20': '2.29'}.get(s.id, '%d.%d' % s.glibc)
+    build = {'ubuntu20': '[GCC 9.4.0]', 'ubuntu22': '[GCC 11.4.0]', 'rocky8': '[GCC 8.5.0 20210514 (Red Hat 8.5.0-22)]'}.get(s.id, '[GCC 10.2.1 20210110]')
+    return {'platform.platform()': 'Linux-%s-x86_64-with-glibc%s' % (s.kernel, glibc), 'platform.system()': 'Linux', 'platform.release()': s.kernel, 'platform.version()': s.build, 'platform.machine()': 'x86_64', 'platform.node()': w.host, 'platform.python_version()': s.python, 'platform.processor()': 'x86_64',
+            'sys.version': '%s (default, Mar 18 2025, 20:04:55) \n%s' % (s.python, build), 'sys.version_info[0]': s.python[0], 'sys.version_info.major': s.python[0], 'sys.platform': 'linux', 'sys.executable': '/usr/bin/python3', 'os.name': 'posix', 'os.getuid()': str(sh.uid), 'os.geteuid()': str(sh.uid), 'os.getpid()': str(sh.current),
+            'os.getcwd()': sh.cwd, 'os.cpu_count()': str(w.cores), 'multiprocessing.cpu_count()': str(w.cores), 'socket.gethostname()': w.host, 'os.uname()[1]': w.host, 'os.uname().nodename': w.host, 'getpass.getuser()': sh.user, 'time.time()': '%.6f' % sh.now(), 'int(time.time())': '%d' % sh.now(),
+            'os.uname()': "posix.uname_result(sysname='Linux', nodename='%s', release='%s', version='%s', machine='x86_64')" % (w.host, s.kernel, s.build)}
+
+
 @program('python3', 'perl', on='debian redhat')
 def language(sh, args, io):
     flags, rest = options(args, 'ce')
@@ -91,6 +105,7 @@ def language(sh, args, io):
             return 2 if 'No such' in str(e) else 1
     code = str(code)
     sh.event('code', lang=args[0], text=code[:4000])
+    sh.clues(args[0] + ' code' if 'e' in flags or 'c' in flags or not rest else rest[0], code)
     shell = re.search(r'pty\.spawn\(\s*[\'"\[]+([/\w]+)', code)
     if shell and sh.tty:
         from .apps import inner
@@ -104,15 +119,23 @@ def language(sh, args, io):
         return 1
     for command in list(called(code))[:10]:
         sh.script(command, ['sh'], io)
-    for m in re.finditer(r'\bprint\b\s*\(?\s*((?:"(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\'))', code[:20000]):
-        io.out(strings(m[1])[0] + ('\n' if not perl else ''))
+    facts = told(sh, perl)
+    for m in re.finditer(r'\bprint\b\s*\(?\s*((?:"(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\')|\$[\^\]$<>]\w?|(?:int\()?[a-z]+\.\w+(?:\(\))?(?:\[\d\]|\.\w+)?\)?)', code[:20000]):
+        if m[1][0] in '"\'':
+            text = strings(m[1])[0]
+            if perl and m[1][0] == '"' and '$' in text:
+                text = re.sub(r'\$[\^\]$<>]\w?', lambda v: str(facts.get(v[0], v[0])), text)
+            io.out(text + ('\n' if not perl else ''))
+        else:
+            said = facts.get(m[1], facts.get(m[1][:-1] if m[1][-1] == ')' else '', None))
+            io.out('' if said is None else said + ('\n' if not perl else ''))
     found = re.fullmatch(r'\s*print\s*\(?\s*([\d\s+*/%()-]{1,80}?)\)?\s*;?\s*', code)
     if found and re.search(r'\d', found[1]):
         text = found[1] + ')' * (found[1].count('(') - found[1].count(')'))
         io.out(str(sums.math(text)) + ('\n' if not perl else ''))
 
 
-@program('gcc', 'cc', 'make', on='nowhere')
+@program('gcc', 'cc', 'make', on='gpu build nowhere')
 def gcc(sh, args, io):
     flags, rest = options(args, 'oIlLDWfOm')
     if 'version' in flags:
@@ -141,7 +164,7 @@ def gcc(sh, args, io):
     sh.layer.put(sh.path(str(flags.get('o', 'a.out'))), Node('f', elf(rest[0]), 0o755, sh.uid, sh.uid, sh.now(), size=16696 + len(rest[0]) * 8, tag='elf'))
 
 
-@program('git', on='web build nowhere')
+@program('git', on='web build gpu files nowhere')
 def git(sh, args, io):
     words = options(args)[1]
     if '--version' in args:

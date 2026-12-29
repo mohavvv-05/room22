@@ -9,6 +9,7 @@ A packed file of a few bytes can hold gigabytes, so there is a limit on
 everything: how much we unpack, how long it may take, how many files, how
 much we remember.
 """
+import base64
 import re
 import time
 import zlib
@@ -115,6 +116,8 @@ def tar(raw):
         else:
             what = {b'5': 'd', b'2': 'l'}.get(kind, 'f')
             node = known(body(), mode & 0o7777, mtime, what, said(h[157:257]))
+            if what == 'f' and node.size != size:            # we have only the start of this one: its hash means nothing
+                node.size, node.sums = size, None
             out.append(((long_name or name).rstrip('/')[:300], node))
             long_name = None
         f.read(pad)
@@ -159,10 +162,12 @@ def inside(node, tool='tar'):
     whole = facts.get('whole')
     if 'inside' in facts:
         return facts['inside']
-    if whole is None or whole.data is None or len(whole.data) != facts['size']:
-        return None                                          # we did not keep all of it
+    raw = whole.data if whole is not None and whole.data is not None else None
+    if raw is None:                                          # no room for all of it any more: its start
+        raw = str(node.data).encode('utf-8', 'surrogateescape')
+    facts['part'] = len(raw) < facts['size']
     try:
-        found = unzip(whole.data) if tool == 'unzip' else tar(whole.data)
+        found = unzip(raw) if tool == 'unzip' else tar(raw)
     except (zlib.error, LZMAError, OSError, EOFError, ValueError):
         found = None
     facts['inside'] = found
@@ -170,13 +175,39 @@ def inside(node, tool='tar'):
 
 
 # --- what the texts in a kit tell us --------------------------------------------
-POOL = re.compile(r'(?:stratum\+?\w*://|"url"\s*:\s*"|(?:^|\s)-o\s+|--url[= ])\s*([\w.-]+\.[\w.-]+:\d{2,5})', re.M)
+HOST = r'(?<![\w.-])[\w-]{1,60}(?:\.[\w-]{1,60}){1,6}'       # short and with a start, so that a long text costs little
+POOL = re.compile(r'(?:stratum\+?\w{0,6}://|"url"\s{0,9}:\s{0,9}"|(?:^|\s)-o\s{1,9}|--url[= ])\s{0,9}([\w-]{1,60}(?:\.[\w-]{1,60}){1,6}:\d{2,5})', re.M)
 WALLET = re.compile(r'\b([48][0-9AB][1-9A-HJ-NP-Za-km-z]{93}|bc1[ac-hj-np-z02-9]{25,60}|0x[0-9a-fA-F]{40})\b')
-IRC = re.compile(r'\b((?:irc\.[\w.-]+|[\w.-]+)(?::|\s+)66[67]\d)\b')
+IRC = re.compile(r'(%s(?::|[ \t]{1,4})66[67]\d)\b' % HOST)
+ORDERS = re.compile(r'\$(?:servidor|server|servers)\s{0,4}=\s{0,4}["\']([\w.:-]{4,90})["\']', re.I)      # the usual names in a Perl chat bot
 FAR = re.compile(r'(?:https?|ftp|tftp)://[^\s"\'<>|;)]{4,200}')
+KILLS = re.compile(r'\b(?:kill|pkill|killall|grep|netstat|ss|lsof|iptables)\b')
+HIDDEN = re.compile(r'(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{40,}={0,2}')
+
+
+READ = 64 * 1024                     # so much of each text
+
+
+def opened(text, deep=2):
+    """The text, and what is hidden in it as base64."""
+    out = [text]
+    for m in list(HIDDEN.finditer(text))[:20] if deep else ():
+        try:
+            inner = base64.b64decode(m[0][:len(m[0]) // 4 * 4]).decode('utf-8')
+        except ValueError:
+            continue
+        if inner.isprintable() or sum(c.isprintable() or c in '\n\t\r' for c in inner) > len(inner) * .97:
+            out.append(opened(inner, deep - 1))
+    return '\n'.join(out)[:96 * 1024]
 
 
 def clues(text):
-    """{'pools': [...], 'wallets': [...], ...}: where the money and the orders go."""
-    out = {'pools': POOL.findall(text), 'wallets': WALLET.findall(text), 'chat': IRC.findall(text), 'links': FAR.findall(text)}
+    """{'pools': [...], 'wallets': [...], ...}: where the money and the orders go.
+
+    A line that looks for other people's programs to stop them ("grep
+    pool.example:3333 | xargs kill") names the enemies of this attacker.
+    """
+    text = opened(text[:READ])
+    own = '\n'.join(l for l in text.split('\n') if not KILLS.search(l[:2000]))
+    out = {'pools': POOL.findall(own), 'wallets': WALLET.findall(own), 'chat': IRC.findall(own) + ORDERS.findall(own), 'links': FAR.findall(own)}
     return {k: sorted(set(v))[:8] for k, v in out.items() if v}

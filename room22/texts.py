@@ -650,7 +650,11 @@ def wc(sh, args, io):
     want = [k for k, more in (('l', 'lines'), ('w', 'words'), ('m', 'chars'), ('c', 'bytes'), ('L', 'max-line-length')) if k in flags or more in flags] or ['l', 'w', 'c']
     rows, total = [], dict.fromkeys('lwmcL', 0)
     for name, text in inputs(sh, names, io, 'wc'):
-        row = {'l': text.count('\n'), 'w': len(text.split()), 'm': len(text), 'c': len(text.encode('utf-8', 'surrogateescape')), 'L': max(map(len, text.splitlines()), default=0)}
+        size = len(text.encode('utf-8', 'surrogateescape'))
+        node = sh.layer.get(name, sh.cwd) if name and name != '-' else io.stdin.node
+        if node is not None and node.kind == 'f' and (node.size or 0) > size:      # we keep only the start of it
+            size = node.size
+        row = {'l': text.count('\n'), 'w': len(text.split()), 'm': len(text), 'c': size, 'L': max(map(len, text.splitlines()), default=0)}
         rows.append((row, name))
         for k in row:
             total[k] = max(total[k], row[k]) if k == 'L' else total[k] + row[k]

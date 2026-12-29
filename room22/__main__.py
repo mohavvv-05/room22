@@ -9,8 +9,11 @@
   families   attackers with the same habits  report     numbers of the last 7 days
   live [ID]  watch who is here now, as they type
   ring       who holds the server, what is left on it, and the last fights
+  why [ID]   why they left: with the proof, and how sure we are
+  gaps       what attackers asked for and we cannot do yet
   cowrie [DAYS]  the events in the format of Cowrie, for other programs
-  abuse [DAYS]   a list for AbuseIPDB. It only prints it, nothing is sent.
+  abuse [DAYS]   a list for AbuseIPDB, only with enough proof. It only prints it, nothing is sent.
+  iocs [DAYS]    files, links, pools, wallets and keys of attackers, with how sure we are
   uploads    files that attackers brought    company    who can go where in your fake company
   sample SHA FILE  unpack a kept file. It is real malware: do this on a throw-away machine.
 """
@@ -22,8 +25,8 @@ import random
 import sys
 import time
 
-SHOW = ('visits', 'people', 'replay', 'timeline', 'families', 'report', 'uploads', 'company', 'sample', 'live', 'ring')
-GIVE = ('cowrie', 'abuse')
+SHOW = ('visits', 'people', 'replay', 'timeline', 'families', 'report', 'uploads', 'company', 'sample', 'live', 'ring', 'why', 'gaps')
+GIVE = ('cowrie', 'abuse', 'iocs')
 
 
 def init(folder, again=False):
@@ -90,9 +93,9 @@ def main():
         return asyncio.run(serve(a.data, extra, locked=inside))
     if a.what in GIVE:
         from . import export
-        return getattr(export, a.what)(a.data, a.id)
-    from . import story
-    getattr(story, a.what)(a.data, a.id, a.file if a.what == 'sample' else a.speed)
+        return getattr(export, a.what)(a.data, a.id, a.file)
+    from . import story, why
+    getattr(why if a.what in ('why', 'gaps') else story, a.what)(a.data, a.id, a.file if a.what == 'sample' else a.speed)
 
 
 if __name__ == '__main__':

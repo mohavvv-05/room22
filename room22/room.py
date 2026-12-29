@@ -4,6 +4,7 @@ A person and a program are treated the same way, but we watch how the keys
 arrive. A person gets more time, because they are the interesting ones.
 """
 import asyncio
+import base64
 import codecs
 import collections
 import functools
@@ -44,10 +45,13 @@ DEFAULTS = {
 }
 COMMON = re.compile(r'pass|admin|root|user|test|qwer|asdf|zxc|abc|1234?|111|000|ubuntu|debian|linux|server|welcome|login|changeme|'
                     r'letmein|deploy|backup|oracle|guest|hello|love|secret|master|20[12]\d|p@ss|zaq', re.I)
-NEEDS_STDIN = re.compile(r'(^|[;&|(]\s*)\s*(sudo\s+)?(cat\s*($|>|\||-)|(ba|da)?sh\s*($|-s)|tee|dd\b(?!.*\bif=)|base64\s+-d|tar\s.*-|(ch)?passwd|crontab\s+-\s*$|read\b|gunzip|gzip\s+-d)')
+# Commands that read what the visitor sends. After a pipe they read the pipe: then we must not wait,
+# because a real server answers "echo root:x|chpasswd|bash" at once.
+NEEDS_STDIN = re.compile(r'(?:^|[;&({]|\|\|)\s*(?:sudo\s+|nohup\s+|exec\s+)*(?:cat\s*(?:$|[>|;&)]|-(?:\s|$))|(?:ba|da)?sh\s*(?:$|-s)|tee\b|dd\b(?![^|;&]*\bif=)|base64\s+(?:-d|--decode|-di)\s*(?:$|[>|;&)])'
+                         r'|tar\s+(?!-?\w*c)(?:[^|;&]*f\s*-(?:\s|$)|(?!\S*f)-?\w*x\w*(?![^|;&]*\s-?\w*f\s*[\w./]))|(?:ch)?passwd\b|crontab\s+-\s*(?:$|[;&|)])|read\b|gunzip\s*(?:$|[>|;&)-])|gzip\s+-d\w*\s*(?:$|[>|;&)])|while\s+read\b|python3?\s*(?:$|-(?:\s|$))|perl\s*$)')
 KEY = re.compile(r'((?:ssh|ecdsa|sk)-[\w@.\-]{3,60})\s+(AAAA[0-9A-Za-z+/=]{20,2000})[ \t]*([^\s"\']{0,80})')
 LETTERS = re.compile(r'[^\x00-\x1f\x7f]+')
-TO_SHELL = 256 * 1024                        # characters of an upload a command can read
+TO_SHELL = 2 << 20                           # bytes of an upload a command can read
 OWNER_AFTER = 240, 12                        # seconds and commands before the administrator comes
 
 
@@ -111,29 +115,91 @@ class Room:
         layer = guest and guest.layers.get(self.co.front)
         return bool(layer and layer.boot and layer.boot > time.time())
 
-    def lets_in(self, ip, user, password):
-        """Weak passwords work after a few tries, like on a badly kept server.
+    def everyone(self, ip):
+        """{user: (number, home)} on the front machine: the usual ones, and those that attackers made."""
+        w, guest = self.front, self.guests.get(ip)
+        layer = guest and guest.layers.get(self.co.front)
+        if layer:
+            return layer.people(w)[0]
+        return {**w.users, **{name: (uid, '/home/' + name) for name, uid in self.ring.users(self.co.front).items()}} if self.ring else w.users
 
+    def lets_in(self, ip, user, password):
+        return not self.why_not(ip, user, password)
+
+    def why_not(self, ip, user, password):
+        """Weak passwords work after a few tries, like on a badly kept server.
         If any password worked at once, attackers would know it is a trap.
+
+        '' when the door opens. If not, one word for our own log:
+        changed  it was right, but somebody gave this user a new password
+        other    this address already found another password, and a user has one
+        nobody   there is no such user
+        strong   nobody guesses this one
+        early    good enough, but not after so few tries
         """
+        front, accounts = self.co.front, self.ring.accounts if self.ring else None
+        users = self.everyone(ip)
+        if user not in users:
+            self.count_try(ip)
+            return 'nobody'
+        said = accounts.says(front, user, password, ip) if accounts else None
         known = self.welcome.get(ip, {})
-        if user in known:                        # a real user has one password, not many
-            return known[user] == password
-        if self.co.password_opens(self.co.front, user, password, ip):
-            return True                          # they found it inside
+        if said is None and user in known:       # a real user has one password, not many
+            said = known[user] == password
+            if not said:
+                return 'other'
+        if said is False:
+            return 'changed'
+        if not said and not self.co.password_opens(front, user, password, ip):      # or did they find it inside?
+            tries = self.count_try(ip)
+            need = 1 + hmac.new(self.co.seed.encode(), ip.encode(), hashlib.sha256).digest()[0] % 3
+            real = user in self.front.users and self.front.users[user][1].startswith(('/root', '/home/'))
+            if not (real and 0 < len(password) <= 24 and (password == user or len(password) <= 6 or COMMON.search(password))):
+                return 'strong'
+            if tries < need:
+                return 'early'
+            if len(self.welcome) > 5000:
+                self.welcome.clear()
+            self.welcome.setdefault(ip, {})[user] = password
+        if accounts:
+            accounts.was_opened(front, user, password, ip)
+        return ''
+
+    def count_try(self, ip):
         if len(self.tries) > 20000:
             self.tries.clear()
         self.tries[ip] = self.tries.get(ip, 0) + 1
-        need = 1 + hmac.new(self.co.seed.encode(), ip.encode(), hashlib.sha256).digest()[0] % 3
-        users = self.front.users
-        real = user in users and users[user][1].startswith(('/root', '/home/'))
-        weak = 0 < len(password) <= 24 and (password == user or len(password) <= 6 or bool(COMMON.search(password)))
-        if not (real and weak and self.tries[ip] >= need):
-            return False
-        if len(self.welcome) > 5000:
-            self.welcome.clear()
-        self.welcome.setdefault(ip, {})[user] = password
-        return True
+        return self.tries[ip]
+
+    def new_password(self, visit, guest, role, user, new, known=True):
+        """A visitor gave a user a new password. In the ring it counts for everybody,
+        except when they already changed too many: then only for themselves."""
+        front = role == self.co.front
+        everybody = bool(self.ring) and self.ring.accounts.change(role, user, new if known else None, visit.ip, visit.id)
+        if everybody:
+            for other in self.guests.values():
+                other.passwords.pop((role, user), None)
+            for ip in [ip for ip, users in self.welcome.items() if front and user in users]:
+                self.welcome[ip].pop(user)
+            self.ring.changed()
+        if known:
+            guest.passwords[role, user] = new
+            if front:
+                self.welcome.setdefault(visit.ip, {})[user] = new
+        else:                                                # only a hash: the first password they use is right
+            guest.passwords.pop((role, user), None)
+            self.welcome.get(visit.ip, {}).pop(user, None)
+        return everybody
+
+    def lock_user(self, visit, guest, role, user, opened=False):
+        """passwd -l: for the one who did it. We want to see the others."""
+        if opened:
+            guest.passwords.pop((role, user), None)
+            self.welcome.get(visit.ip, {}).pop(user, None)
+        else:
+            guest.passwords[role, user] = None
+            if role == self.co.front:
+                self.welcome.setdefault(visit.ip, {})[user] = None
 
     def passed_on(self, visit, user, password):
         """Every visitor reads other passwords in our files. When one of them
@@ -238,13 +304,14 @@ class Session:
         sh = self.sh
         if sh.world is not self.home.world:
             data['on'] = sh.world.label
+        if kind == 'password' and not data.get('failed') and data['user'] in sh.users:
+            if not sh.world.box and (data['new'] or data.get('hash')):
+                data['all'] = self.room.new_password(self.visit, self.guest, sh.world.role, data['user'], data['new'], bool(data['new']))
+        elif kind == 'lock' and not sh.world.box:
+            self.room.lock_user(self.visit, self.guest, sh.world.role, data['user'], data.get('open', False))
         self.visit.event(kind, **data)
         if kind == 'write' and 'authorized_keys' in data['path']:
             self.room.notice_keys(self.visit, data['text'])
-        if kind == 'password' and data['new'] and data['user'] in sh.world.users:
-            if sh.world is self.home.world:
-                self.room.welcome.setdefault(self.visit.ip, {})[data['user']] = data['new']
-            self.guest.passwords[(sh.world.role, data['user'])] = data['new']
 
     def judge(self):
         """Person or program? The first certain answer counts."""
@@ -481,9 +548,11 @@ class Session:
             raise Gone('limit')
         if self.left() <= 0:
             raise Gone('time')
+        v.running += 1
         try:
             await self.work(sh, line, stdin, keys)
         finally:
+            v.running -= 1
             if self.room.ring:
                 self.room.ring.sync(self.guest)              # what others can find from now on
                 self.room.save()
@@ -511,6 +580,9 @@ class Session:
         except SessionOver as e:
             await self.flush(sh)
             v.event('limit', why=str(e))
+            if str(e) == 'endless loop' and await self.rest(min(90, self.left())):      # a real one hangs until they press Ctrl+C
+                sh.status = 130
+                return await self.show('^C\n' if self.tty else '')
             await self.show('-bash: fork: retry: Resource temporarily unavailable\n', 2)
             await self.rest(.3)
             raise Gone('limit') from None
@@ -519,6 +591,7 @@ class Session:
         """Somebody types line by line."""
         if self.tty and not sh.quiet:
             await self.show(greeting(sh))
+            await self.homeless(sh)
         self.size(sh.width, sh.height)
         waiting, bye = '', 'logout\n' if sh.name == '-bash' and not sh.world.box else 'exit\n' if not sh.world.box else ''
         came, count = time.time(), 0
@@ -582,13 +655,20 @@ class Session:
                 break
         return drop
 
+    async def homeless(self, sh):
+        """What a real server says when somebody deleted the home folder."""
+        if not sh.world.box and sh.layer.raw(sh.home) is None:
+            await self.show('Could not chdir to home directory %s: No such file or directory\n' % sh.home, 2)
+
     async def single(self):
         """ssh host "command": one line, then goodbye."""
+        await self.homeless(self.sh)
         stdin, drop = '', None
         command = self.p.command
         if NEEDS_STDIN.search(command) and not self.tty:
             drop = await self.upload()
-            stdin = drop.sums.head[:TO_SHELL].decode('utf-8', 'surrogateescape')
+            stdin = bytes((drop.whole.data or drop.sums.head)[:TO_SHELL]).decode('utf-8', 'surrogateescape')
+            self.sh.brought = stdin, drop                    # "tar xz -" looks into all of it
         try:
             self.sh.last = True
             await self.do(self.sh, command, stdin, keys=self.tty)
@@ -600,9 +680,27 @@ class Session:
         finally:
             if drop and drop.sums.size:
                 facts = drop.close()
+                size = len(to_bytes(stdin))
                 for node in list(self.sh.layer.mine.values()):       # the file on the fake disk is this one
-                    if node is not None and node.kind == 'f' and node.data == stdin:
+                    if node is not None and node.kind == 'f' and node.data and isinstance(node.data, str) and (node.data == stdin or len(node.data) > 1000 and node.length() == size and stdin.startswith(node.data)):
                         node.size, node.sums, node.data = facts['size'], facts, stdin[:65536]
+                if len(stdin) > 1000 and re.search(r'\bbase64\s+(-d|--decode|-di|-id)\b', command):
+                    self.unwrapped(drop, stdin)
+
+    def unwrapped(self, drop, stdin):
+        """base64 -d > file: the file behind the text gets its own size and hashes."""
+        text = bytes(drop.whole.data or b'').translate(None, b'\r\n \t')
+        try:
+            raw = base64.b64decode(text[:len(text) // 4 * 4])
+        except ValueError:
+            return
+        for path, node in list(self.sh.layer.mine.items()):
+            if node is not None and node.kind == 'f' and isinstance(node.data, str) and len(node.data) > 500 and raw.startswith(to_bytes(node.data[:4000])):
+                new = Drop(self.room, self.visit, path, 'base64', node)
+                for i in range(0, len(raw), 65536):
+                    if not new.add(raw[i:i + 65536]):
+                        break
+                return new.close()
 
     async def files(self):
         """sftp and scp."""

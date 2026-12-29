@@ -68,7 +68,7 @@ def files(w):
     net, build = w.net, w.co.facts['build']
     w.secret_note = 'db'
     w.file('/root/.bash_history', f"df -h\nls -la /srv/backup\n/usr/local/bin/nightly-backup.sh\ntail -50 /var/log/syslog\n"
-           f"mysqldump -h db-01 -u backup -p'{mark('db')}' freight > /srv/backup/freight.sql\nsystemctl restart cron\nssh {build['host']}\nnano /root/notes.txt\nexit\n", mode=0o600, tag='bait')
+           f"mysqldump -h {w.co.facts["db"]["host"]} -u backup -p'{mark('db')}' freight > /srv/backup/freight.sql\nsystemctl restart cron\nssh {build['host']}\nnano /root/notes.txt\nexit\n", mode=0o600, tag='bait')
     w.file('/root/notes.txt', f'- nightly backup runs at 02:30, check /srv/backup in the morning\n- {a} still needs access to the customs portal\n- DO NOT reboot, db mount is by hand\n'
            f'- ftp partner account: borealine / {mark("ftp")}\n- new stack lives on {build["host"]} now, my key works there (user deploy)\n', mode=0o600, tag='bait')
     w.keypair('/root/.ssh', 'files-root', f'root@{w.host}', 'id_ed25519', 0)
@@ -275,7 +275,7 @@ def gpu(w):
     w.sized('/data/datasets/plates-2026.tar', 214 * 10 ** 9, tag='bait')
     w.file('/root/notes.txt', f'- card: RTX A5000, 24 GB. the gate camera only needs 2 GB of it\n- {b} trains the new model at night, do not reboot then\n- docker and deployments are on {build["host"]}, my key works there (user deploy)\n'
            f'- old backups: {f["files"]["host"]}\n', mode=0o600, tag='bait')
-    w.file('/root/.bash_history', f'nvidia-smi\nsystemctl status gate-vision\ncd /opt/gate-vision\nnano config.yaml\nsystemctl restart gate-vision\nnvidia-smi -l 2\ndf -h /data\nmysql -h db-01 -u portal -p portal\nssh deploy@{build["host"]}\nnano /root/notes.txt\nexit\n', mode=0o600, tag='bait')
+    w.file('/root/.bash_history', f'nvidia-smi\nsystemctl status gate-vision\ncd /opt/gate-vision\nnano config.yaml\nsystemctl restart gate-vision\nnvidia-smi -l 2\ndf -h /data\nmysql -h {f["db"]["host"]} -u portal -p portal\nssh deploy@{build["host"]}\nnano /root/notes.txt\nexit\n', mode=0o600, tag='bait')
     w.keypair('/root/.ssh', 'gpu-root', f'root@{w.host}', 'id_ed25519', 0)
     w.file('/root/.ssh/config', f'Host {build["host"]}\n    User deploy\n    IdentityFile ~/.ssh/id_ed25519\n', mode=0o600)
     w.file('/root/.ssh/known_hosts', w.known('build', 'db', 'files'), mode=0o600)

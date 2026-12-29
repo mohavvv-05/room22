@@ -3,10 +3,13 @@
 An uploaded file is never written to the real disk and never started. While
 it arrives we count its bytes and make its hashes. It stays in memory for a
 while, so somebody who takes it back gets the same bytes. When the newest
-files need the room (24 MB for everybody), the oldest one keeps only its
+files need the room (32 MB for everybody), the oldest one keeps only its
 first 64 KB. With "keep_samples" a copy goes to the storage program.
 
-Small limits everywhere: per file, per visit, and per day for everybody.
+There are limits: per file, per visit, and per day for everybody. A file may
+be much bigger than what we keep of it, because counting costs nothing. An
+attacker who is told "disk full" while df shows 40 GB free knows enough.
+So behind the last limit the answer is what a server with quotas says.
 """
 import base64
 import hashlib
@@ -17,13 +20,15 @@ import time
 from asyncio import IncompleteReadError
 
 from .disk import join
+from .kits import clues
 from .lookat import Sums
 from .node import DiskError, Node
 
-ONE_FILE, ONE_VISIT, ONE_DAY = 8 << 20, 24 << 20, 512 << 20      # bytes
+ONE_FILE, ONE_VISIT, ONE_DAY = 64 << 20, 192 << 20, 2 << 30      # bytes we count and hash
+KEEP = 16 << 20                      # bytes we keep of one file, to look inside
 SHOWN = 64 * 1024                    # bytes of a file we remember
 OUT = 16 << 20                       # bytes one visit may take with it
-WHOLE = 24 << 20                     # bytes of whole files in memory, for all visitors together
+WHOLE = 32 << 20                     # bytes of whole files in memory, for all visitors together
 
 
 class TooMuch(Exception):
@@ -31,7 +36,7 @@ class TooMuch(Exception):
 
 
 class Whole:
-    """All bytes of an uploaded file, until the room is needed."""
+    """The bytes of an uploaded file, 16 MB at most, until the room is needed."""
     __slots__ = 'data', 'shelf'
 
     def __init__(self, shelf):
@@ -39,9 +44,9 @@ class Whole:
         shelf.append(self)
 
     def add(self, more):
-        if self.data is None:
+        if self.data is None or len(self.data) >= KEEP:
             return
-        self.data += more
+        self.data += more[:KEEP - len(self.data)]
         used = sum(len(w.data) for w in self.shelf)
         while used > WHOLE:
             old = self.shelf.popleft()
@@ -55,7 +60,7 @@ class Drop:
     def __init__(self, room, visit, path, how, node=None):
         self.room, self.visit, self.path, self.how = room, visit, path, how
         self.sums, self.start, self.facts = Sums(), time.time(), {}
-        self.node, self.full, self.id = node, False, secrets.token_hex(5)
+        self.node, self.full, self.id = node, '', secrets.token_hex(5)
         self.whole = Whole(room.shelf)
 
     def add(self, data):
@@ -63,14 +68,17 @@ class Drop:
         day = int(time.time() // 86400)
         if self.room.received[0] != day:
             self.room.received = [day, 0]
-        if self.full or self.sums.size + len(data) > ONE_FILE or self.visit.received + len(data) > ONE_VISIT or self.room.received[1] + len(data) > ONE_DAY:
-            self.full = True
+        if not self.full:
+            self.full = 'file' if self.sums.size + len(data) > ONE_FILE else 'visit' if self.visit.received + len(data) > ONE_VISIT else 'day' if self.room.received[1] + len(data) > ONE_DAY else ''
+            if self.full:
+                self.visit.event('limit', why='upload: too much for one ' + self.full, size=self.sums.size)
+        if self.full:
             return False
         self.visit.received += len(data)
         self.room.received[1] += len(data)
         self.sums.add(data)
         self.whole.add(data)
-        if self.room.set['keep_samples']:
+        if self.room.set['keep_samples'] and self.sums.size <= self.room.set['sample_size'] + len(data):
             for i in range(0, len(data), 48 * 1024):
                 self.send(data=base64.b64encode(data[i:i + 48 * 1024]).decode())
         return True
@@ -83,13 +91,17 @@ class Drop:
         facts = self.facts = self.sums.facts()
         facts['whole'] = self.whole
         if self.room.set['keep_samples']:
-            self.send(end=True, whole=not self.full)
+            self.send(end=True, whole=not self.full and self.sums.size <= self.room.set['sample_size'])
         if self.node is not None and facts['size']:
             self.fill(self.node)
         if facts['size']:
             text = {k: facts[k] for k in ('kind', 'arch', 'packed', 'static', 'go') if facts.get(k)}
             self.visit.event('upload', how=self.how, path=self.path[:300], name=posixpath.basename(self.path)[:120], size=facts['size'], md5=facts['md5'], sha1=facts['sha1'], sha256=facts['sha256'],
-                             seconds=round(time.time() - self.start, 1), **text, **more, **({'cut': True} if self.full else {}))
+                             seconds=round(time.time() - self.start, 1), **text, **more, **({'cut': True, 'most': self.full} if self.full else {}))
+            if facts['kind'] in ('script', 'text'):
+                found = clues(self.sums.head[:SHOWN].decode('utf-8', 'surrogateescape'))
+                if found:
+                    self.visit.event('clue', path=self.path[:200], **found)
             if facts['kind'] == 'ssh key' or 'authorized_keys' in self.path:
                 self.room.notice_keys(self.visit, self.sums.head[:SHOWN].decode('utf-8', 'surrogateescape'))
         return facts
@@ -117,6 +129,14 @@ def piece(path, text, size, at, n):
     if len(out) < n:
         out += hashlib.shake_128(('%s:%d' % (path, at)).encode('utf-8', 'surrogateescape')).digest(n - len(out))
     return out
+
+
+def space(sh, path):
+    """(all, free, free for users, files) in blocks of 4 KB, for the disk under this path."""
+    from .system import filesystems
+    _, kind, size, use, _ = max((r for r in filesystems(sh) if path == r[4] or path.startswith(r[4].rstrip('/') + '/')), key=lambda r: len(r[4]))
+    free = max(0, size - use)
+    return size // 4, free // 4, int(free * (.95 if kind == 'ext4' else 1)) // 4, size // 16
 
 
 # --- sftp -----------------------------------------------------------------------
@@ -271,7 +291,7 @@ class Sftp:
         if not isinstance(what, Drop):
             raise DiskError('Bad handle')
         if not what.add(data):
-            return self.status(4, 'No space left on device')
+            return self.status(4, 'Failure')                 # OpenSSH has no better word for a quota
 
     def do_stat(self, r):
         return b'\x69' + self.id + self.attrs(self.look(r.text())[1])
@@ -394,8 +414,11 @@ class Sftp:
         if name == 'posix-rename@openssh.com':
             return self.do_rename(r)
         if name in ('statvfs@openssh.com', 'fstatvfs@openssh.com'):
-            big = self.sh.world.disk_gb * 262144
-            return b'\xc9' + self.id + b''.join(n.to_bytes(8, 'big') for n in (4096, 4096, big, big * 6 // 10, big * 55 // 100, big // 4, big // 5, big // 5, 0xfc01, 0, 255))
+            what = r.raw()
+            what = self.open.get(what) if name[0] == 'f' else what.decode('utf-8', 'surrogateescape')
+            path = self.sh.path(what) if isinstance(what, str) else what.path if isinstance(what, Drop) else str(what[0]) if what else '/'
+            size, free, left, files = space(self.sh, path)   # the same numbers as df
+            return b'\xc9' + self.id + b''.join(n.to_bytes(8, 'big') for n in (4096, 4096, size, free, left, files, files * 9 // 10, files * 9 // 10, 0xfc01, 0, 255))
         return self.status(0 if name == 'fsync@openssh.com' else 8)
 
 
@@ -494,7 +517,7 @@ async def take(room, visit, sh, names, flags, read, write):
                         data = await read(min(left, 32768))
                         left -= len(data)
                         if not drop.add(data):
-                            await complain(write, '%s: No space left on device' % path)
+                            await complain(write, '%s: Disk quota exceeded' % path)
                             return 1
                     await read(1)
                 finally:

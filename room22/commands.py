@@ -21,6 +21,7 @@ import posixpath
 import re
 
 from .disk import join
+from .manners import RECENT, Flags
 from .node import DiskError, Node
 from .parse import unescape
 from .patterns import matcher
@@ -67,7 +68,9 @@ def builtin(*names):
 
 def options(args, with_value=''):
     """Split ['-n', '3', 'file'] into ({'n': '3'}, ['file'])."""
-    flags, rest, i = {}, [], 1
+    flags, rest, i = Flags(), [], 1
+    if len(RECENT) < 200:
+        RECENT.append((args[0], flags))
     while i < len(args):
         a = args[i]
         i += 1
@@ -240,7 +243,7 @@ def names_of(sh):
     for path in ('/etc/passwd', '/etc/group'):
         node = sh.layer.raw(path)
         text = node.data if node is not None and isinstance(node.data, str) else ''
-        out.append({int(p[2]): p[0] for p in (l.split(':') for l in text.splitlines()) if len(p) > 2 and p[2].isdigit()})
+        out.append({int(p[2]): p[0] for p in reversed([l.split(':') for l in text.splitlines()]) if len(p) > 2 and p[2].isdigit()})      # two names with one number: the first counts
     return out
 
 
@@ -294,6 +297,10 @@ def man(sh, args, io):
 @program('cat', 'zcat', 'less', 'more')
 def cat(sh, args, io):
     flags, names = options(args)
+    if args[0] == 'cat' and len(names) == 1 and not flags and hasattr(io.o, 'like'):       # cat big > copy
+        node = sh.layer.get(names[0], sh.cwd)
+        if node is not None and node.kind == 'f' and (node.sums or (node.size or 0) > 65536):
+            io.o.like = node
     if args[0] == 'zcat':
         return COMMANDS['gzip'](sh, ['gzip', '-dc'] + names, io)
     for a in flags:
@@ -354,7 +361,7 @@ def below(sh, name, path, depth, limit, err=None):
 def which(sh, args, io):
     code = 0
     for a in [a for a in args[1:] if a[:1] != '-']:
-        path = sh.find(a)
+        path = sh.find(a, True)
         if args[0] == 'whereis':
             io.out('%s:%s\n' % (a, ' ' + path if path else ''))
         elif path:
@@ -374,10 +381,8 @@ def locate(sh, args, io):
     return 0 if hits else 1
 
 
-@program('chattr', 'sync', 'renice', 'ionice', 'ldconfig', 'stty', 'mesg', 'tput', 'logger', 'wall', 'write', 'chsh', 'update-rc.d', 'chkconfig', 'cpulimit')
+@program('sync', 'renice', 'ldconfig', 'stty', 'mesg', 'tput', 'logger', 'wall', 'write', 'chsh', 'update-rc.d', 'chkconfig')
 def silent(sh, args, io):
-    if args[0] == 'chattr' and any('i' in a for a in args[1:2]):
-        sh.event('hide' if args[1:2] == ['+i'] else 'file', **({'how': ' '.join(args)[:120]} if args[1:2] == ['+i'] else {'op': 'chattr', 'path': ' '.join(args[1:])[:200]}))
     if args[0] == 'tput' and len(args) > 1:
         paint = {'cols': '%d\n' % (sh.width or 80), 'lines': '%d\n' % (getattr(sh, 'height', 24) or 24), 'colors': '256\n', 'bold': '\x1b[1m', 'sgr0': '\x1b(B\x1b[m', 'clear': '\x1b[H\x1b[2J\x1b[3J', 'smul': '\x1b[4m', 'rmul': '\x1b[24m', 'rev': '\x1b[7m', 'civis': '\x1b[?25l', 'cnorm': '\x1b[?12l\x1b[?25h', 'el': '\x1b[K'}
         if args[1] in ('setaf', 'setab') and len(args) > 2:
@@ -397,15 +402,6 @@ def clear(sh, args, io):
     io.out('\x1b[H\x1b[2J\x1b[3J' if args[0] == 'clear' else '\x1bc')
 
 
-@program('lsattr')
-def lsattr(sh, args, io):
-    for name in options(args)[1] or ['.']:
-        n = sh.layer.get(name, sh.cwd)
-        path = sh.path(name)
-        for f in [join(name, x) for x in sh.layer.list(path)] if n and n.kind == 'd' else [name]:
-            io.out('--------------e----- %s\n' % f)
-
-
 @program('strings')
 def strings(sh, args, io):
     for _, text in inputs(sh, options(args, 'n')[1], io, 'strings'):
@@ -421,7 +417,10 @@ def openssl(sh, args, io):
         raw = sh.world.rng.randbytes(min(int(words[-1]), 4096))
         io.out(raw.hex() + '\n' if '-hex' in words else b64.b64encode(raw).decode() + '\n')
     elif words[:1] == ['passwd']:
-        io.out('$%s$%s$%s\n' % ('6' if '-6' in words else '1', sh.world.hexes('salt', 8), b64.b64encode(hashlib.sha256(words[-1].encode('utf-8', 'surrogateescape')).digest() * 2, b'./').decode()[:86 if '-6' in words else 22]))
+        made = '$%s$%s$%s' % ('6' if '-6' in words else '1', sh.world.hexes('salt', 8), b64.b64encode(hashlib.sha256(words[-1].encode('utf-8', 'surrogateescape')).digest() * 2, b'./').decode()[:86 if '-6' in words else 22])
+        io.out(made + '\n')
+        if sh.guest and len(sh.guest.hashes) < 50:
+            sh.guest.hashes[made] = words[-1]
     elif words[:1] == ['s_client']:
         sh.event('outward', tool='openssl', target=' '.join(words)[:200])
         sh.delay += 5
@@ -485,69 +484,12 @@ def sleep(sh, args, io):
         io.err(('sleep: missing operand\n' if len(args) < 2 else 'sleep: invalid time interval ‘%s’\n' % args[1][:40]) + "Try 'sleep --help' for more information.\n")
         return 1
     long = float(m[1]) * {'m': 60, 'h': 3600, 'd': 86400}.get(m[2], 1) / (1 if args[0] == 'sleep' else 1e6)
-    if sh.lonely and sh.delay + long > sh.lonely[0]:
-        raise sh.stays()
-    sh.delay += min(long, 3600)
+    if sh.lonely and sh.delay + long > sh.lonely[2 if sh.loops else 0]:
+        raise sh.stays()                     # in the background: a loop with a sleep is a watchdog, it stays for ever
+    sh.delay += min(long, 7200 if sh.lonely else 3600)
 
 
 # ========================= users and passwords ============================
-
-@program('passwd')
-def passwd(sh, args, io):
-    user = next((a for a in args[1:] if a[:1] != '-'), sh.user)
-    if user not in sh.world.users:
-        io.err("passwd: user '%s' does not exist\n" % user[:40])
-        return 1
-    if user != sh.user and sh.uid:
-        io.err('passwd: You may not view or modify password information for %s.\n' % user)
-        return 1
-    if sh.live(io) and io.stdin.keys and not any(a[:1] == '-' for a in args[1:]):
-        from .apps import passwd as ask
-        sh.app = ask(sh, user)
-        return 0
-    new = [l.strip() for l in io.stdin.all().splitlines()]
-    if new:
-        sh.event('password', user=user[:40], new=new[-1][:60])
-        io.err('New password: Retype new password: passwd: password updated successfully\n')
-
-
-@program('chpasswd', at='/usr/sbin')
-def chpasswd(sh, args, io):
-    for line in io.stdin.all().splitlines()[:20]:
-        user, _, new = line.partition(':')
-        sh.event('password', user=user[:40], new=new[:60])
-
-
-@program('useradd', 'adduser', 'userdel', 'deluser', 'usermod', 'groupadd', 'gpasswd', at='/usr/sbin')
-def useradd(sh, args, io):
-    flags, names = options(args, 'dgGscuMpkea')
-    if sh.uid:
-        io.err('%s: Permission denied.\n%s: cannot lock /etc/passwd; try again later.\n' % (args[0], args[0]))
-        return 1
-    if not names:
-        return 2
-    name, node = names[-1][:32], sh.layer.get('/etc/passwd')
-    if args[0] in ('useradd', 'adduser') and node is not None:
-        text = node.text(sh)
-        if re.search('^%s:' % re.escape(name), text, re.M):
-            io.err("%s: user '%s' already exists\n" % (args[0], name))
-            return 9
-        sh.event('user', name=name)
-        uid = 1 + max((int(l.split(':')[2]) for l in text.splitlines() if l.count(':') > 5 and l.split(':')[2].isdigit() and 999 < int(l.split(':')[2]) < 60000), default=1000)
-        home, shell = str(flags.get('d', '/home/' + name)), str(flags.get('s', '/bin/bash' if args[0] == 'adduser' or sh.world.system.family == 'redhat' else '/bin/sh'))
-        sh.layer.write('/etc/passwd', '%s:x:%s:%d::%s:%s\n' % (name, flags.get('u', uid), uid, home, shell), True)
-        sh.layer.write('/etc/group', '%s:x:%d:\n' % (name, uid), True)
-        if ('m' in flags or args[0] == 'adduser') and sh.layer.raw(home) is None and sh.layer.raw('/home') is not None:
-            sh.layer.put(home, Node('d', uid=uid, gid=uid, mtime=sh.now()))
-        if args[0] == 'adduser':
-            io.out('Adding user `%s\' ...\nAdding new group `%s\' (%d) ...\nAdding new user `%s\' (%d) with group `%s\' ...\nCreating home directory `%s\' ...\nCopying files from `/etc/skel\' ...\n' % (name, name, uid, name, uid, name, home))
-            if sh.live(io) and 'disabled-password' not in flags:
-                from .apps import passwd as ask
-                sh.app = ask(sh, name)
-    elif args[0] in ('userdel', 'deluser') and node is not None:
-        sh.event('user', name='-' + name)
-        sh.layer.write('/etc/passwd', re.sub('^%s:.*\n' % re.escape(name), '', node.text(sh), flags=re.M))
-
 
 @program('sudo', on='debian redhat')
 def sudo(sh, args, io):
@@ -566,7 +508,7 @@ def sudo(sh, args, io):
             return 0
         io.err('usage: sudo -h | -K | -k | -V\nusage: sudo -v [-AknS] [-g group] [-h host] [-p prompt] [-u user]\nusage: sudo -l [-AknS] [-g group] [-h host] [-p prompt] [-U user] [-u user] [command]\nusage: sudo [-AbEHknPS] [-r role] [-t type] [-C num] [-g group] [-h host] [-p prompt] [-T timeout] [-u user] [VAR=value] [-i|-s] [<command>]\n')
         return 1
-    if user not in sh.world.users:
+    if user not in sh.users:
         io.err('sudo: unknown user: %s\nsudo: unable to initialize policy plugin\n' % user[:40])
         return 1
 
@@ -598,8 +540,7 @@ def sudo(sh, args, io):
             shell_in(sh, words[1:] if words and words[0] == 'su' else [], user, login, io)
             new, sh.next = sh.next, None
             return (yield Sub(new))
-        known = sh.guest.passwords if sh.guest else {}
-        sh.app = ask(sh, lambda word: known.get((sh.world.role, sh.user)) == word or sh.world.co.password_opens(sh.world.role, sh.user, word, sh.ip), then)
+        sh.app = ask(sh, lambda word: sh.knows(sh.world.role, sh.user, word), then)
         return 0
     return work()
 
@@ -635,7 +576,7 @@ def su(sh, args, io):
     login = 'l' in flags or '-' in args or 'login' in flags
     rest = [x for x in rest if x != '-']
     user = rest[0] if rest else 'root'
-    if user not in sh.world.users:
+    if user not in sh.users:
         io.err('su: user %s does not exist\n' % user[:40])
         return 1
     if sh.uid != 0:
@@ -647,12 +588,16 @@ def su(sh, args, io):
         io.err('Password: su: Authentication failure\n')
         return 1
     if 'c' in flags:
-        saved = sh.user, dict(sh.vars), sh.uid, sh.home, sh.gids
+        saved = sh.user, dict(sh.vars), sh.uid, sh.home, sh.gids, sh.cwd
         sh.become(user)
+        if login and sh.layer.raw(sh.home) is not None:
+            sh.cwd = sh.vars['PWD'] = sh.home
+        elif login:
+            io.err('su: warning: cannot change directory to %s: No such file or directory\n' % sh.home)
         try:
             return sh.script(str(flags['c']), ['bash'], io)
         finally:
-            sh.user, sh.vars, sh.uid, sh.home, sh.gids = saved
+            sh.user, sh.vars, sh.uid, sh.home, sh.gids, sh.cwd = saved
     return shell_in(sh, [], user, login, io)
 
 
@@ -753,15 +698,5 @@ def wrapper(sh, args, io):
     return code
 
 
-@program('busybox')
-def busybox(sh, args, io):
-    if len(args) > 1:
-        if args[1] in COMMANDS:
-            return sh.guard(COMMANDS[args[1]], args[1:], io)
-        io.err('%s: applet not found\n' % args[1][:80])
-        return 127
-    io.out('BusyBox v1.30.1 (Ubuntu 1:1.30.1-4ubuntu6.5) multi-call binary.\nBusyBox is copyrighted by many authors between 1998-2015.\nLicensed under GPLv2. See source distribution for detailed\ncopyright notices.\n\nUsage: busybox [function [arguments]...]\n   or: busybox --list[-full]\n')
-
-
 from .living import hash_text                                # noqa: E402
-from . import archives, awk, containers, database, files, gpu, languages, network, own, packages, sums, system, texts   # noqa: E402,F401  (they add their commands)
+from . import archives, awk, containers, database, files, gpu, languages, network, own, packages, people, small, stubs, sums, system, texts   # noqa: E402,F401  (they add their commands)

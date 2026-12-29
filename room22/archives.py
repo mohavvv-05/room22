@@ -130,7 +130,14 @@ def tar(sh, args, io):
 
 
 def unpack(sh, name, base, only_list, talk, io, tool, wanted=()):
-    node = sh.layer.get(name, sh.cwd) if name != '-' else Node('f', io.stdin.all())
+    if name != '-':
+        node = sh.layer.get(name, sh.cwd)
+    else:
+        node = Node('f', io.stdin.all())
+        if sh.brought and len(node.data) > 1000 and node.data == sh.brought[0]:       # cat kit.tgz | ssh host tar xz
+            drop = sh.brought[1]
+            node.sums, node.size = {**drop.sums.facts(), 'whole': drop.whole}, drop.sums.size
+            node.data = node.data[:65536]
     if node is None:
         io.err('tar: %s: Cannot open: No such file or directory\ntar: Error is not recoverable: exiting now\n' % name if tool == 'tar' else 'unzip:  cannot find or open %s, %s.zip or %s.ZIP.\n' % (name, name, name))
         return 2
@@ -144,7 +151,7 @@ def unpack(sh, name, base, only_list, talk, io, tool, wanted=()):
             fresh = 'inside' not in node.sums
             pack = kits.inside(node, tool)
             if pack and fresh:
-                sh.event('inside', name=name.rsplit('/', 1)[-1][:120], sha256=node.sums['sha256'], count=len(pack),
+                sh.event('inside', name=name.rsplit('/', 1)[-1][:120], sha256=node.sums['sha256'], count=len(pack), **({'part': True} if node.sums.get('part') else {}),
                          files=[[f[:120], n.size or 0, (n.sums or {}).get('kind', 'folder'), (n.sums or {}).get('sha256', '')] for f, n in pack[:80] if n.kind == 'f'])
         if pack is None:
             io.err(('\ngzip: stdin: unexpected end of file\ntar: Child returned status 1\n' if gz else 'tar: This does not look like a tar archive\n') + ('tar: Error is not recoverable: exiting now\n' if gz else 'tar: Exiting with failure status due to previous errors\n') if tool == 'tar'
@@ -195,7 +202,7 @@ def unpack(sh, name, base, only_list, talk, io, tool, wanted=()):
                 new.uid = new.gid = sh.uid
             if node.pack is None and n.kind == 'f':                 # it came from outside: note what it brought
                 sh.store(path, n.data, how='unpack')
-                sh.layer.change(path, mode=n.mode, mtime=n.mtime, **({'size': n.size, 'sums': n.sums} if n.sums else {}))
+                sh.layer.change(path, mode=n.mode, mtime=n.mtime, **({'size': n.size, 'sums': n.sums} if n.sums or n.size else {}))
                 found = kits.clues(n.data) if n.sums and n.sums['kind'] in ('text', 'script') else None
                 if found:
                     sh.event('clue', path=path[:200], **found)

@@ -37,6 +37,9 @@ attacker ──> systemd ──> door.py ──> room.py ──> shell.py ──
 | `texts.py`, `awk.py` | `grep`, `sed`, `sort`, `awk` and the other tools for text. |
 | `files.py`, `archives.py` | `ls`, `cp`, `find`, `chmod`, and real `tar` and `gzip` archives. |
 | `commands.py`, `system.py`, `languages.py`, `lookat.py` | The other commands, one small function for each. |
+| `people.py`, `accounts.py` | `passwd`, `useradd`, `chattr` and the rest; and which passwords count for everybody. |
+| `procfs.py` | The files in `/proc`, which every exam reads. |
+| `small.py`, `stubs.py` | Commands that nearly nobody uses. The second one only acts as if, and notes who asked. |
 | `manners.py` | What the tools say to `--help` and to an option that does not exist. |
 | `keyboard.py` | Arrows, Tab, history and Ctrl+R. Also measures the rhythm of the keys. |
 | `apps.py` | Programs that fill the screen: `nano`, `vi`, `top`, `less`. |
@@ -57,7 +60,8 @@ attacker ──> systemd ──> door.py ──> room.py ──> shell.py ──
 | `lock.py` | The program locks itself in. |
 | `record.py`, `vault.py` | One writes lines into the pipe, the other checks and stores them. |
 | `explain.py`, `families.py`, `story.py` | Explain, group and show the visits. |
-| `export.py` | Gives the events to other programs: Cowrie format, and a list for AbuseIPDB. |
+| `why.py` | Why they left, and what they asked for that is missing. |
+| `export.py` | Gives the events to other programs: Cowrie format, a list for AbuseIPDB, and files, links and wallets for a block list. |
 | `bell.py` | A separate small program that can ring your phone. |
 
 ## Questions and answers
@@ -76,6 +80,8 @@ Python can report every file, program and connection a script uses. `tests/test_
 
 **How do you know the commands answer like a real Linux?**
 `tests/linux.json` holds almost 500 lines with the answers of a real Linux, errors included. `tests/test_like_linux.py` types the same lines in Room 22 and compares every letter.
+
+`tests/attacks.py` holds what real attackers sent: two exams, a chain that plants a key, a hidden user, a kit in five stages and more than 50 broken lines. The addresses, keys and passwords in it are invented. `tests/test_attacks.py` plays all of it again after every change.
 
 **What if somebody finds a bug and takes over the program?**
 Then they sit in a locked room with no network, no shell and no files. `tests/probe.py` starts exactly there and tries 67 ways out. They also cannot read old recordings: those belong to the storage program, and the pipe goes one way only.

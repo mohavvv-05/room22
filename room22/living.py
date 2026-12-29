@@ -11,6 +11,7 @@ import random
 import re
 import time
 
+from . import procfs
 from .node import Node
 
 SLOT = 600                   # logs are made in pieces of ten minutes
@@ -40,11 +41,13 @@ def meminfo(world, t):
     total = world.mem_kb
     k = 1 + .02 * wave(t - t % 3, 40, 211)
     free, cached, buffers = int(total * .11 * k), int(total * .46), int(total * .02)
+    anon, slab, direct = int(total * .3), int(total * .05), (total // 1048576 + 1) * 1048576
     rows = [('MemTotal', total), ('MemFree', free), ('MemAvailable', int(free + cached * .93)), ('Buffers', buffers), ('Cached', cached), ('SwapCached', 0),
-            ('Active', int(total * .4 / k)), ('Inactive', int(total * .3)), ('SwapTotal', 4194300), ('SwapFree', 4121852), ('Dirty', 200 + int(150 * k)),
-            ('Writeback', 0), ('AnonPages', int(total * .3)), ('Mapped', int(total * .04)), ('Shmem', 2104), ('KReclaimable', int(total * .03)),
-            ('Slab', int(total * .05)), ('PageTables', 21480), ('CommitLimit', total // 2 + 4194300), ('Committed_AS', int(total * .5)),
-            ('VmallocTotal', 34359738367), ('VmallocUsed', 38204), ('HugePages_Total', None), ('HugePages_Free', None), ('Hugepagesize', 2048)]
+            ('Active', int(total * .42 / k)), ('Inactive', int(total * .3)), ('Active(anon)', int(total * .29 / k)), ('Inactive(anon)', 1764), ('Active(file)', int(total * .13 / k)), ('Inactive(file)', int(total * .3) - 1764), ('Unevictable', 18528), ('Mlocked', 18528),
+            ('SwapTotal', 4194300), ('SwapFree', 4121852), ('Dirty', 200 + int(150 * k)), ('Writeback', 0), ('AnonPages', anon), ('Mapped', int(total * .04)), ('Shmem', 2104), ('KReclaimable', int(total * .03)),
+            ('Slab', slab), ('SReclaimable', int(total * .03)), ('SUnreclaim', slab - int(total * .03)), ('KernelStack', 9120), ('PageTables', 21480), ('NFS_Unstable', 0), ('Bounce', 0), ('WritebackTmp', 0), ('CommitLimit', total // 2 + 4194300), ('Committed_AS', int(total * .5)),
+            ('VmallocTotal', 34359738367), ('VmallocUsed', 38204), ('VmallocChunk', 0), ('Percpu', 1280 * world.cores), ('HardwareCorrupted', 0), ('AnonHugePages', 0), ('ShmemHugePages', 0), ('ShmemPmdMapped', 0), ('FileHugePages', 0), ('FilePmdMapped', 0),
+            ('HugePages_Total', None), ('HugePages_Free', None), ('HugePages_Rsvd', None), ('HugePages_Surp', None), ('Hugepagesize', 2048), ('Hugetlb', 0), ('DirectMap4k', 208748), ('DirectMap2M', (direct // 2 - 208748) // 2048 * 2048), ('DirectMap1G', direct // 2 // 1048576 * 1048576)]
     return ''.join('%-16s%8d kB\n' % (k_ + ':', v) if v is not None else '%-16s%8d\n' % (k_ + ':', 0) for k_, v in rows)
 
 
@@ -118,6 +121,7 @@ def make_proc(w):
         w.folder('/sys/devices/system/cpu/cpu%d' % i)
     for d in ('/sys/block/vda', '/sys/block/vdb', '/sys/module', '/sys/fs/cgroup', '/sys/bus/pci/devices', '/proc/driver', '/proc/irq', '/proc/tty', '/proc/fs'):
         w.folder(d)
+    procfs.fill(w, live, fixed, booted)
 
 
 def hex_ip(a):
@@ -132,16 +136,16 @@ def stat(w, t, boot):
         'intr %d\nctxt %d\nbtime %d\nprocesses %d\nprocs_running 2\nprocs_blocked 0\n' % (s * 410, s * 702, boot, 20000 + s // 40)
 
 
-FILES = ('cgroup', 'cmdline', 'comm', 'cwd', 'environ', 'exe', 'fd', 'limits', 'maps', 'mounts', 'oom_score', 'root', 'stat', 'statm', 'status')
+FILES = ('cgroup', 'cmdline', 'comm', 'environ', 'limits', 'maps', 'oom_score', 'stat', 'statm', 'status')      # facts() knows these, procfs.small() the others
 
 
 def process_names(sh, path):
     if path == '/proc':
         return [str(p) for p in sh.all_pids()] + ['self', 'thread-self']
-    m = re.fullmatch(r'/proc/(\d{1,7})(/fd)?', path)
+    m = re.fullmatch(r'/proc/(\d{1,7})(?:/(\w+))?', path)
     if not m or not sh.process(int(m[1])):
         return []
-    return ['0', '1', '2', '255'] if m[2] else list(FILES)
+    return ['0', '1', '2', '255'] if m[2] == 'fd' else list(procfs.FOLDERS.get(m[2], ())) if m[2] else list(procfs.IN_A_PROCESS)
 
 
 def process_file(sh, path):
@@ -152,13 +156,13 @@ def process_file(sh, path):
     if not p:
         return None
     what, cmd, kernel, t = m[2], p['cmd'], p['cmd'][:1] == '[', p.get('t', sh.world.boot)
-    owner = sh.world.users.get(p['user'], (0, '/'))[0]
-    mine = sh.uid in (0, owner)
-    first = cmd.split()[0].strip('-:[]') if cmd else ''
-    name = cmd.strip('[]') if kernel else first.rsplit('/', 1)[-1]
-    node = lambda text, mode=0o444: Node('f', text, mode, owner, owner, t, size=0)
+    owner = sh.users.get(p['user'], (0, '/'))[0]
     if what is None:
         return Node('d', '', 0o555, owner, owner, t, size=0)
+    mine = sh.uid in (0, owner)
+    first = cmd.split()[0].strip('-:[]') if cmd else ''
+    name = cmd.strip('[]') if kernel else 'systemd' if first == '/sbin/init' else first.rsplit('/', 1)[-1]
+    node = lambda text, mode=0o444: Node('f', text, mode, owner, owner, t, size=0)
     if what == 'exe':
         real = p.get('exe') or (first if first[:1] == '/' else {'bash': '/usr/bin/bash', 'sshd': '/usr/sbin/sshd', 'nginx': '/usr/sbin/nginx'}.get(name, '/usr/bin/' + name))
         real = {'/sbin/init': '/usr/lib/systemd/systemd'}.get(real, real)
@@ -173,9 +177,17 @@ def process_file(sh, path):
         return Node('l', '/dev/pts/0' if sh.tty else '/dev/null', 0o700, owner, owner, t)
     if what == 'mounts':
         return sh.world.disk.nodes['/proc/mounts']
+    if what in procfs.FOLDERS or what == 'task':
+        return Node('d', '', 0o555, owner, owner, t, size=0)
     if what not in FILES:
-        return None
-    return node(lambda: facts(sh, p, name, cmd, kernel, owner)[what], 0o400 if what == 'environ' else 0o444)      # written when somebody reads it
+        text = procfs.small(what, sh, p, owner, kernel)
+        return Node('l', text[1], mtime=t) if isinstance(text, tuple) else None if text is None else node(text, 0o400 if what in ('io', 'mem', 'pagemap', 'stack', 'syscall', 'personality', 'mountstats', 'auxv', 'patch_state') else 0o444)
+    return node(lambda: facts(sh, p, name, cmd, kernel, owner)[what](), 0o400 if what == 'environ' else 0o444)      # written when somebody reads it
+
+
+LIMITS = [('Max cpu time', 'unlimited', 'unlimited', 'seconds'), ('Max file size', 'unlimited', 'unlimited', 'bytes'), ('Max data size', 'unlimited', 'unlimited', 'bytes'), ('Max stack size', 8388608, 'unlimited', 'bytes'), ('Max core file size', 0, 'unlimited', 'bytes'), ('Max resident set', 'unlimited', 'unlimited', 'bytes'),
+          ('Max processes', 63432, 63432, 'processes'), ('Max open files', 1024, 1048576, 'files'), ('Max locked memory', 67108864, 67108864, 'bytes'), ('Max address space', 'unlimited', 'unlimited', 'bytes'), ('Max file locks', 'unlimited', 'unlimited', 'locks'), ('Max pending signals', 63432, 63432, 'signals'),
+          ('Max msgqueue size', 819200, 819200, 'bytes'), ('Max nice priority', 0, 0, ''), ('Max realtime priority', 0, 0, ''), ('Max realtime timeout', 'unlimited', 'unlimited', 'us')]
 
 
 def works_in(sh, p, cmd):
@@ -187,18 +199,20 @@ def works_in(sh, p, cmd):
 
 
 def facts(sh, p, name, cmd, kernel, owner):
-    rss = p['rss']
+    from .system import used
+    rss, own, now = p['rss'], p.get('own', False), sh.now()
+    ran, began = used(p, now) * 100 + p['pid'] % 90 * (rss > 0), max(0, int((p.get('t', sh.boot()) - sh.boot()) * 100)) + p['pid'] % 90
     return {
-        'comm': name[:15] + '\n', 'cmdline': '' if kernel else cmd.replace(' ', '\0') + '\0', 'oom_score': '0\n',
-        'cgroup': '0::/%s\n' % ('' if sh.world.box else 'init.scope' if p['pid'] == 1 else 'user.slice/user-%d.slice/session-%d.scope' % (sh.uid, sh.session) if p['pid'] >= sh.pid - 60 and p.get('own')
-                               else 'system.slice/%s' % p.get('unit', 'ssh.service')),
-        'environ': '\0'.join('%s=%s' % (k, sh.vars.get(k, '')) for k in sorted(sh.exported)) + '\0' if p.get('own') else 'LANG=C.UTF-8\0PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin\0',
-        'statm': '%d %d %d 1 0 90 0\n' % (p['vsz'] // 4, rss // 4, rss // 9),
-        'stat': '%d (%s) %s %d %d %d 0 -1 4194560 %d 0 0 0 %d 9 0 0 20 0 1 0 %d %d %d\n' % (p['pid'], name[:15], p['stat'][:1], p.get('ppid', 1), p['pid'], p['pid'], rss // 4, p['cpu'] * 100, 1200, p['vsz'] * 1024, rss // 4),
-        'limits': 'Limit                     Soft Limit           Hard Limit           Units     \nMax cpu time              unlimited            unlimited            seconds   \n'
-                  'Max processes             63432                63432                processes \nMax open files            1024                 1048576              files     \n',
-        'maps': '55d0c4a00000-55d0c4b1d000 r-xp 00000000 fc:01 1835 /usr/bin/%s\n7f1e5c000000-7f1e5c1e5000 r-xp 00000000 fc:01 3712 /usr/lib/x86_64-linux-gnu/libc-%d.%d.so\n7ffd0c1f0000-7ffd0c211000 rw-p 00000000 00:00 0 [stack]\n' % ((name,) + sh.world.system.glibc),
-        'status': 'Name:\t%s\nUmask:\t0022\nState:\t%s\nTgid:\t%d\nNgid:\t0\nPid:\t%d\nPPid:\t%d\nTracerPid:\t0\nUid:\t%d\t%d\t%d\t%d\nGid:\t%d\t%d\t%d\t%d\nFDSize:\t256\nGroups:\t%d \n'
+        'comm': lambda: name[:15] + '\n', 'cmdline': lambda: '' if kernel else cmd.replace(' ', '\0') + '\0', 'oom_score': lambda: '0\n',
+        'cgroup': lambda: procfs.cgroup(sh, p),
+        'environ': lambda: '\0'.join('%s=%s' % (k, sh.vars.get(k, '')) for k in sorted(sh.exported)) + '\0' if p.get('own') else 'LANG=C.UTF-8\0PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin\0',
+        'statm': lambda: '%d %d %d 1 0 90 0\n' % (p['vsz'] // 4, rss // 4, rss // 9),
+        'stat': lambda: '%d (%s) %s %d %d %d %d %d 4194560 %d 0 0 0 %d %d 0 0 20 %d 1 0 %d %d %d 18446744073709551615 %s 0 0 0 %d 0 0 0 17 %d 0 0 0 0 0 %s 0\n' % (
+            p['pid'], name[:15], p['stat'][:1], p.get('ppid', 1), 0 if kernel else p['pid'], 0 if kernel else p['pid'], 34816 if own and sh.tty else 0, p['pid'] if own and sh.tty else -1, rss // 4, ran * 9 // 10, ran - ran * 9 // 10, -20 if '<' in p['stat'] else 0, began, p['vsz'] * 1024, rss // 4,
+            '0 0 0 0 0' if kernel else '94210398683136 94210399369865 140725404258864 0 0', 0 if kernel else 65536, p['pid'] % sh.world.cores, '0 0 0 0 0 0 0' if kernel else '94210399615760 94210399663304 94210413846528 140725404261213 140725404261219 140725404261219 140725404262382'),
+        'limits': lambda: 'Limit                     Soft Limit           Hard Limit           Units     \n' + ''.join('%-25s %-20s %-20s %-10s\n' % x for x in LIMITS),
+        'maps': lambda: '55d0c4a00000-55d0c4b1d000 r-xp 00000000 fc:01 1835 /usr/bin/%s\n7f1e5c000000-7f1e5c1e5000 r-xp 00000000 fc:01 3712 /usr/lib/x86_64-linux-gnu/libc-%d.%d.so\n7ffd0c1f0000-7ffd0c211000 rw-p 00000000 00:00 0 [stack]\n' % ((name,) + sh.world.system.glibc),
+        'status': lambda: 'Name:\t%s\nUmask:\t0022\nState:\t%s\nTgid:\t%d\nNgid:\t0\nPid:\t%d\nPPid:\t%d\nTracerPid:\t0\nUid:\t%d\t%d\t%d\t%d\nGid:\t%d\t%d\t%d\t%d\nFDSize:\t256\nGroups:\t%d \n'
                   'VmPeak:\t%8d kB\nVmSize:\t%8d kB\nVmRSS:\t%8d kB\nThreads:\t1\nSigQ:\t0/63432\nCapInh:\t0000000000000000\nCapPrm:\t%s\nCapEff:\t%s\nCapBnd:\t%s\nNoNewPrivs:\t0\nSeccomp:\t%d\nCpus_allowed_list:\t0-%d\n' % (
                       name[:15], {'R': 'R (running)', 'I': 'I (idle)'}.get(p['stat'][:1], 'S (sleeping)'), p['pid'], p['pid'], p.get('ppid', 1), *[owner] * 9, p['vsz'], p['vsz'], rss,
                       *(['0000003fffffffff' if owner == 0 and sh.world.role != 'box' else '00000000a80425fb' if owner == 0 else '0' * 16] * 2),
@@ -222,6 +236,12 @@ def one_slot(w, kind, start):
     pid = 20000 + start // 37 % 30000
     hour = time.gmtime(start)
     if kind == 'auth':
+        if w.role == w.co.front:                             # a server with an open port 22 hears this all day
+            for i in range(r.randint(2, 9)):
+                a, far, who, port = start + r.randint(0, 580), '198.%d.%d.%d' % (r.choice((18, 19)), r.randint(0, 255), r.randint(1, 254)), r.choice(GUESSED), r.randint(30000, 64000)
+                known, label = who in w.users, f'sshd[{pid + 11 + 2 * i}]'
+                out += ([] if known else [(a, label, f'Invalid user {who} from {far} port {port}')]) + [(a, label, 'pam_unix(sshd:auth): %sauthentication failure; logname= uid=0 euid=0 tty=ssh ruser= rhost=%s %s' % ('' if known else 'check pass; user unknown; ', far, ' user=' + who if known else '')),
+                        (a + 2, label, 'Failed password for %s%s from %s port %d ssh2' % ('' if known else 'invalid user ', who, far, port)), (a + 3, label, 'Connection closed by %s%s %s port %d [preauth]' % ('authenticating user ' if known else 'invalid user ', who, far, port))]
         if 17 * 60 in range(hour.tm_min * 60, hour.tm_min * 60 + SLOT):
             out += [(start + 421, f'{cron}[{pid}]', 'pam_unix(cron:session): session opened for user root by (uid=0)'), (start + 421, f'{cron}[{pid}]', 'pam_unix(cron:session): session closed for user root')]
         if at_work(start) and r.random() < .18:
@@ -257,9 +277,10 @@ def log_lines(w, kind, t, sh=None):
     now = int(t) // SLOT
     out = [x for n in range(now - HOURS * 3600 // SLOT, now + 1) for x in one_slot(w, kind, n * SLOT)]
     if kind == 'auth' and sh:
+        people = sh.users
         for a, ip, user, how, ok in sh.layer.logins[-60:]:
             pid = 30000 + int(a) % 30000
-            known = user in w.users
+            known = user in people
             out.append((int(a), f'sshd[{pid}]', '%s %s for %s%s from %s port %d ssh2' % ('Accepted' if ok else 'Failed', how, '' if known else 'invalid user ', user, ip, 40000 + int(a) % 20000)))
             if ok:
                 out.append((int(a), f'sshd[{pid}]', 'pam_unix(sshd:session): session opened for user %s by (uid=0)' % user))
@@ -268,6 +289,7 @@ def log_lines(w, kind, t, sh=None):
     return sorted((x for x in out if x[0] <= t and x[0] >= (sh.boot() if sh else 0)), key=lambda x: x[0])
 
 
+GUESSED = 'root root root root root root admin admin test ubuntu user oracle postgres git ftpuser hadoop pi guest support deploy mysql nagios www-data dev steam ansible sol validator'.split()
 BROWSERS = ['Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0',
             'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15', 'Prometheus/2.45.0']
 

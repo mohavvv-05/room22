@@ -21,10 +21,12 @@ SCRIPT = re.compile(r'\.(sh|txt|pl|py|php|html?|json|conf|ya?ml)$')
 WHERE = re.compile(r'(^|\.)(ifconfig\.(me|co|io)|icanhazip\.com|ipinfo\.io|api\.ipify\.org|ip\.sb|ipecho\.net|checkip\.amazonaws\.com|myip\.\w+|whatismyip\.\w+|ident\.me|ip-api\.com|httpbin\.org)$')
 
 
-def fake_file(url):
+def fake_file(url, text=False):
+    """What a program gets for its address. We do not know what is really there."""
     name = url.split('?')[0].rstrip('/').rsplit('/', 1)[-1]
-    if SCRIPT.search(name) or '.' not in name and '/' not in url.split('://')[-1]:
-        return Node('f', '\n')
+    if text or SCRIPT.search(name) or '.' not in name and '/' not in url.split('://')[-1]:
+        many = int(hashlib.md5(url.encode('utf-8', 'replace'), usedforsecurity=False).hexdigest()[:4], 16)
+        return Node('f', '#!/bin/bash\n', size=600 + many % 5000)
     return Node('f', elf(url), size=40000 + int(hashlib.md5(url.encode('utf-8', 'replace'), usedforsecurity=False).hexdigest()[:5], 16), tag='elf')
 
 
@@ -37,7 +39,15 @@ def name_of(url):
     return tail.rsplit('/', 1)[-1] if '/' in tail else ''
 
 
-def ask_web(sh, url, tool):
+def to_shell(sh, io):
+    """Does the next command of this pipe run what we print? (wget -O- ... | sh)"""
+    if io.o is sh.normal or not hasattr(io.o, 'text'):
+        return False
+    after = [t for t, _ in sh.pipe_texts[sh.at + 1:]] if sh.pipe_texts else []
+    return not after or bool(re.match(r'(?:sudo |nohup |/\S*/|env )*(?:ba|da|z|k)?sh\b|python|perl|php|crontab', after[0] or 'sh'))
+
+
+def ask_web(sh, url, tool, io=None):
     """(status, headers, Node) for a web address. Nothing is sent."""
     full = url if '://' in url else 'http://' + url
     host = host_of(full).rsplit(':', 1)[0]
@@ -54,9 +64,11 @@ def ask_web(sh, url, tool):
                 body = '{\n  "ip": "%s",\n  "org": "%s"\n}' % (co.public, co.owner or 'AS64500 Example Hosting')
                 body = (co.owner or 'AS64500 Example Hosting') + '\n' if full.endswith('/org') else body
             return 200, 'text/plain', Node('f', body)
+        sh.delay += 4                            # the owner did not tell us our address: say nothing wrong
+        raise DiskError('Failed to connect to %s port %s: Connection timed out' % (host, 443 if full[:5] == 'https' else 80))
     if sh.guest and sh.guest.person:             # people meet the company's proxy, programs get their file
         return 403, 'squid', Node('f', SQUID % (full[:200], full[:200]))
-    return 200, 'application/octet-stream', fake_file(full)
+    return 200, 'application/octet-stream', fake_file(full, bool(io) and to_shell(sh, io))
 
 
 SQUID = '''<!DOCTYPE html PUBLIC "-//W3C//DTD HTML 4.01//EN" "http://www.w3.org/TR/html4/strict.dtd">
@@ -117,7 +129,7 @@ def wget(sh, args, io):
         full = url if '://' in url else 'http://' + url
         began = sh.now()
         try:
-            status, server, node = ask_web(sh, url, 'wget')
+            status, server, node = ask_web(sh, url, 'wget', io if str(flags.get('O', '')) == '-' else None)
         except DiskError as e:
             io.err('--%s--  %s\nConnecting to %s... failed: Connection refused.\n' % (time.strftime('%F %T', time.gmtime(began)), full, host_of(full)))
             return 4
@@ -158,7 +170,7 @@ def curl(sh, args, io):
         return 2
     for url in rest[:5]:
         try:
-            status, server, node = ask_web(sh, url, 'curl')
+            status, server, node = ask_web(sh, url, 'curl', io if not {'o', 'O', 'remote-name', 'output'} & set(flags) else None)
         except DiskError as e:
             io.err('' if 's' in flags and 'S' not in flags else 'curl: (7) %s\n' % e)
             return 7
@@ -240,9 +252,9 @@ def go(sh, role, user, how, command=None):
 
 def knock(sh, role, user, password):
     """Try a password on another machine. True when it opens."""
-    co, w = sh.world.co, sh.world.co.machine(role)
-    good = user in w.users and co.password_opens(role, user, password, sh.ip)
+    w = sh.world.co.machine(role)
     layer = sh.guest.layer(w) if sh.guest else None
+    good = user in (layer.people(w)[0] if layer else w.users) and sh.knows(role, user, password)
     if layer is not None and not good:
         layer.logins.append((time.time(), sh.world.ip, user, 'password', False))
     sh.event('inside-login', to=w.host, user=user[:40], password=password[:128], ok=good)
@@ -281,7 +293,7 @@ def ssh(sh, args, io, password=None):
         io.err('Warning: Identity file %s not accessible: No such file or directory.\n' % files[0])
     known = sh.layer.raw(sh.home + '/.ssh/known_hosts')
     fresh = not (known is not None and host in known.text(sh)) and host not in (sh.guest.hosts if sh.guest else ()) and 'no' not in str(flags.get('o', '')).lower()
-    opens = key_opens(sh, role, user, files) if user in w.users else None
+    opens = key_opens(sh, role, user, files) if user in (sh.guest.layer(w).people(w)[0] if sh.guest else w.users) else None
     sh.delay += .3
     if sh.live(io) and password is None and (fresh or not opens):
         from .apps import ssh_login
@@ -648,7 +660,7 @@ def ufw(sh, args, io):
         io.out('Firewall stopped and disabled on system startup\n' if 'disable' in args else 'Rules updated\nRules updated (v6)\n')
 
 
-@program('tcpdump', at='/usr/sbin', on='redhat nowhere')
+@program('tcpdump', at='/usr/sbin', on='redhat ubuntu20 ubuntu22 nowhere')
 def tcpdump(sh, args, io):
     flags = options(args, 'ciws')[0]
     sh.event('sniff', how=' '.join(args)[:200])

@@ -125,3 +125,50 @@ WRONG = {'--nope', '--foo', '--bar', '--test', '--asdf', '--list', '--info', '--
 def wrong(io, name, what, usage):
     io.err('%s: %s\n%sTry \'%s --help\' for more information.\n' % (name, what, 'Usage: %s %s\n' % (name, usage) if name == 'grep' else '', name))
     return 2 if name in ('ls', 'grep', 'sort') else 1
+
+
+# --- which options did a command not look at? ------------------------------------
+RECENT = []                                  # (command, Flags) of the commands that run at this moment
+# These change nothing that a visitor could see here.
+FINE = {'rm': 'frRIiv', 'cp': 'afprRdvuLPin', 'mv': 'fvinu', 'ls': 'ABCFGHNQUbkmpqw', 'grep': 'aIsUzhH', 'apt': 'yqf', 'apt-get': 'yqf', 'yum': 'yq', 'dnf': 'yq', 'curl': 'fkLsSgN#4', 'wget': 'cNnqtTU4', 'ps': 'w', 'ping': 'nq4', 'mkdir': 'v', 'chmod': 'fvc',
+        'chown': 'fvch', 'tar': 'pkmhPozjJ', 'gzip': 'fnq', 'gunzip': 'fnq', 'unzip': 'o', 'netstat': 'nW', 'ss': 'nO', 'sort': 's', 'free': 'w', 'nohup': '', 'ssh': 'TqnNfCxoi', 'scp': 'qtprCoif', 'nvidia-smi': 'qLlid format query-gpu query-compute-apps', 'pkill': 'e', 'killall': 'qw', 'useradd': 'r badname', 'systemctl': 'q', 'crontab': 'u', 'tail': 'F', 'base64': 'i', 'python3': 'uBIsS', 'bash': 'xle'}
+
+
+class Flags(dict):
+    """The options of one command. It knows which of them the command asked for."""
+    __slots__ = 'asked',
+
+    def __init__(self, *a):
+        super().__init__(*a)
+        self.asked = set()
+
+    def __contains__(self, k):
+        self.asked.add(k)
+        return dict.__contains__(self, k)
+
+    def get(self, k, other=None):
+        self.asked.add(k)
+        return dict.get(self, k, other)
+
+    def __getitem__(self, k):
+        self.asked.add(k)
+        return dict.__getitem__(self, k)
+
+    def __iter__(self):
+        self.asked.update(dict.keys(self))
+        return dict.__iter__(self)
+
+    def items(self):
+        self.asked.update(dict.keys(self))
+        return dict.items(self)
+
+
+def missed(name, mark):
+    """The options that the command got and never asked for: we did as if."""
+    out = []
+    while len(RECENT) > mark:
+        who, flags = RECENT.pop()
+        if who == name:
+            fine = FINE.get(name.rsplit('/', 1)[-1], '')
+            out += [('-' if len(k) == 1 else '--') + k for k in dict.keys(flags) if k not in flags.asked and k not in fine]
+    return ' '.join(sorted(set(out)))[:120]

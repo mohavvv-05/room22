@@ -106,6 +106,8 @@ SAY = {
     'tool': lambda e: 'starts a %s: %s' % (e['what'], e['name']) + (', for %s' % e['pool'] if e.get('pool') else ''), 'inside': lambda e: 'unpacks %s: %d files' % (e['name'], e['count']),
     'clue': lambda e: 'left a clue in %s: %s' % (e['path'], '; '.join('%s %s' % (k, ', '.join(e[k])) for k in ('pools', 'wallets', 'chat', 'links') if e.get(k))),
     'through': lambda e: 'sends %d bytes to %s, through our dead end (%s) %s' % (e['size'], e['to'], e['kind'], e['what']),
+    'unknown': lambda e: 'asks for "%s", which we do not have' % e['name'], 'gap': lambda e: 'uses %s %s, and we only do as if' % (e['name'], e.get('how', '') if e.get('what') == 'option' else ''), 'limit': lambda e: 'comes to a limit: ' + e['why'],
+    'lock': lambda e: '%s the user %s' % ('opens' if e.get('open') else 'locks', e['user']), 'user': lambda e: 'makes or removes a user: ' + ' '.join(str(v) for k, v in e.items() if k in ('op', 'user', 'name')), 'bug': lambda e: 'finds a mistake of ours: ' + e['what'],
     'shared': lambda e: 'knows a password we only showed to %s' % e['first'], 'close': lambda e: 'is gone after %s s: %s' % (e['seconds'], e['why']),
 }
 
@@ -159,7 +161,19 @@ def ring(folder, *_):
     if r.get('fights'):
         print('\n%sThe last fights%s' % (B, X))
     for f in r.get('fights', [])[-15:]:
-        print('  %s  %s threw out %s: %s%s' % (time.strftime('%d %b %H:%M', time.gmtime(f['t'])), f['by'], f['of'], ', '.join(f['what']), ', and took the server' if f['belt'] else ''))
+        print('  %s  %s threw out %s: %s%s  %s%s' % (time.strftime('%d %b %H:%M', time.gmtime(f['t'])), f['by'], f['of'], ', '.join(f['what']), ', and took the server' if f['belt'] else '',
+                                                       '%s%s' % (O, count(f.get('points', 0), 'point')), (X + D + '  (%s)' % safe(f['less']) if f.get('less') else '') + X))
+    gangs, score = r.get('gangs', {}), {}
+    for f in r.get('fights', []):
+        row = score.setdefault(gangs.get(f['by'], f['by']), {'ips': set(), 'points': 0, 'wins': 0, 'paid': 0})
+        row['ips'].add(f['by'])
+        row['points'] += f.get('points', 0)
+        row['wins'] += 1
+        row['paid'] += bool(f.get('points'))
+    if score:
+        print('\n%sPoints%s  (a win against the same network, or the same loser again, gives none)' % (B, X))
+    for row in sorted(score.values(), key=lambda s: -s['points'])[:10]:
+        print('  %4d  %-15s %s, %d of them counted' % (row['points'], sorted(row['ips'])[0] + (' and %d more' % (len(row['ips']) - 1) if len(row['ips']) > 1 else ''), count(row['wins'], 'win'), row['paid']))
 
 
 def timeline(folder, id_, *_):

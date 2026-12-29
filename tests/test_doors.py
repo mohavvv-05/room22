@@ -155,8 +155,9 @@ class Doors(unittest.TestCase):
         for x in out:
             self.assertLessEqual({'eventid', 'message', 'sensor', 'timestamp', 'session', 'src_ip'}, set(x))
             self.assertRegex(x['timestamp'], r'^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$')
-        rows = list(export.abuse_rows(e + [{**e[2], 'id': 'bbbbbbbbbb', 'ip': '203.0.113.200'}, {**e[3], 'id': 'bbbbbbbbbb', 'ip': '203.0.113.200'}, {**e[3], 'id': 'cccccccccc', 'ip': '10.1.2.3'}], {'203.0.113.200'}))
-        self.assertEqual([r[0] for r in rows], ['198.51.100.7'])
+        from_ = lambda ip, id_: [{**x, 'ip': ip, 'id': id_} for x in e]
+        rows = list(export.abuse_rows(e + from_('198.18.7.7', 'aaaaaaaaaa') + from_('198.18.7.8', 'bbbbbbbbbb') + from_('10.1.2.3', 'cccccccccc'), {'198.18.7.8'}))
+        self.assertEqual([r[0] for r in rows], ['198.18.7.7'])       # not ours, not a private one, not one from a book
         self.assertTrue(rows[0][1].startswith('18,22'))
 
     def test_own_addresses(self):
@@ -166,9 +167,9 @@ class Doors(unittest.TestCase):
             with open(d + '/journalctl', 'w') as f:                # stands in for the real log
                 f.write("""#!/bin/bash
 cat <<'E'
-Accepted password for ubuntu from 203.0.113.9 port 50022 ssh2
+Accepted password for ubuntu from 198.18.7.9 port 50022 ssh2
 Accepted publickey for ubuntu from 2001:db8::7 port 50022 ssh2: ED25519 SHA256:abc
-Invalid user Accepted password for a from 198.51.100.7 port 1 ssh2
+Invalid user Accepted password for a from 198.18.7.7 port 1 ssh2
 Failed password for root from 198.51.100.8 port 1 ssh2
 Accepted password for x from 198.51.100.9 port y ssh2
 E
@@ -177,17 +178,17 @@ E
             env = {'PATH': d + ':' + os.environ['PATH'], 'ROOM22_MINE': d + '/mine'}
             for _ in range(2):                                     # the second time nothing is there twice
                 out = subprocess.run(['bash', '-c', 'source <(sed -n "/^mine()/,/^}/p" "$0"); mine', script], env=env, capture_output=True, text=True, timeout=20)
-                self.assertEqual(sorted(out.stdout.split()), ['2001:db8::7', '203.0.113.9'])
+                self.assertEqual(sorted(out.stdout.split()), ['198.18.7.9', '2001:db8::7'])
             with open(d + '/events-2026-01-01.jsonl', 'w') as f:
-                for n, ip in enumerate(('203.0.113.9', '198.51.100.7')):
+                for n, ip in enumerate(('198.18.7.9', '198.18.7.7')):
                     i, t = 'abcdefabc%d' % n, time.time() - 60
-                    for e in ({'ev': 'knock', 'client': 'SSH-2.0-x', 'hassh': 'a'}, {'ev': 'login', 'user': 'root', 'password': 'x', 'how': 'password', 'ok': True}, {'ev': 'command', 'text': 'id', 'n': 1, 'host': 'a'}):
+                    for e in ({'ev': 'knock', 'client': 'SSH-2.0-x', 'hassh': 'a'}, {'ev': 'login', 'user': 'root', 'password': 'x', 'how': 'password', 'ok': True}, {'ev': 'command', 'text': 'id', 'n': 1, 'host': 'a'}, {'ev': 'key', 'kind': 'ssh-rsa', 'print': 'f' * 32, 'note': 'x'}):
                         f.write(json.dumps({'t': t, 'id': i, 'ip': ip, **e}) + '\n')
             os.rename(d + '/events-2026-01-01.jsonl', d + time.strftime('/events-%F.jsonl', time.gmtime()))
-            for own, want in (('', {'203.0.113.9', '198.51.100.7'}), (out.stdout.replace('\n', ' '), {'198.51.100.7'})):
+            for own, want in (('', {'198.18.7.9', '198.18.7.7'}), (out.stdout.replace('\n', ' '), {'198.18.7.7'})):
                 got = subprocess.run([sys.executable, '-W', 'ignore', '-m', 'room22', 'abuse', '--data', d], cwd=os.path.dirname(os.path.dirname(script)), env={**env, 'ROOM22_OWN': own}, capture_output=True, text=True, timeout=30)
                 self.assertEqual({x.split(',')[0] for x in got.stdout.splitlines()[1:]}, want, got.stderr)
-                self.assertEqual('Left out because they are yours: 1 address\n' if own else '', got.stderr)
+                self.assertEqual(bool(own), 'Left out because they are yours: 1 address\n' in got.stderr)
 
     def test_bell(self):
         """It rings once for each person, and says nothing private."""

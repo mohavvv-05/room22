@@ -6,7 +6,7 @@ An SSH and Telnet honeypot: a fake company with six servers. It lets attackers i
 
 SSH uses port 22. In [my portfolio](https://portfolio.mohamedbrhir.com/) every skill has a room, so this one is Room 22: the room only attackers enter.
 
-**Status:** version 3.0. Room 22 has been open to the internet since 28 December 2026. The first real visitor came 12 seconds later.
+**Status:** version 3.1. Room 22 has been open to the internet since 28 December 2026. The first real visitor came 12 seconds later.
 
 ## The ring: attackers against attackers
 
@@ -16,6 +16,8 @@ On a real hacked server, attackers fight. One brings a coin miner, the next one 
 - **They can throw each other out.** `kill`, `rm`, `crontab -r`, a new password: all of it works on what others left. A killed program comes back by itself when its owner planned that.
 - **The server has an owner.** It belongs to whoever still has something there. `room22 ring` shows who holds it and who threw out whom.
 - **The score is honest.** A win counts only when somebody really removed something of another attacker. The same gang with a new address does not count.
+- **A new password counts for everybody.** `passwd`, `chpasswd`, `useradd` and `userdel` change who gets in, also from another address and on another day. One attacker can only change a few, so nobody can shut the door for all the others.
+- **A fair score.** Many scripts begin with "kill everything". So a win gives points for what was taken, and fewer points or none for a blind sweep, the same network or the same loser again.
 - **Nobody can hurt anybody with it.** Others never see a file, a key or a text that an attacker brought. They see a harmless copy that Room 22 made itself: the same name (cleaned), the same size, other content.
 
 ## Built for programs and for people
@@ -25,6 +27,9 @@ Most attackers are programs: they try server after server and leave in seconds. 
 - **The answers of a real Linux.** Almost 500 lines were typed in a real Linux first. Room 22 has to give the same answer, letter by letter, mistakes included.
 - **A real keyboard.** Arrows, Tab, Ctrl+R, `history`, `!!`. The programs that fill the screen work too: `nano`, `vi`, `top`, `less`, `man`, `mysql`, `python3`.
 - **Their own tools seem to work.** Room 22 looks inside the archive they upload, runs the scripts in its own fake shell, and lets the programs *look* alive: they show up in `ps` and `top`, use the processor, print their usual lines. The program file itself never runs.
+- **Their exams.** Some attackers test the server first: does `top` really take three seconds, is every size the same in `ls`, `stat` and `wc`, what is process number 1? Two of these exams, 29 and 22 questions, are automatic tests now.
+- **Long scripts run to the end.** "Wait eight minutes, then start the miner" is a usual trick. The fake shell has its own clock, so we see all stages at once.
+- **Big files.** Up to 64 MB for each file. The free space in `df`, in `sftp` and what they wrote always fit together.
 - **A graphics card.** `nvidia-smi` was one of the first things real attackers asked for. One machine has a card now, and it gets hot when somebody mines on it.
 - **Six machines that fit together.** Each one has its own Linux version, kernel, packages, users, services, logs and network. What one machine says about another is true.
 - **A way through the company.** Keys and passwords in one place open the next one. We see the whole route.
@@ -60,6 +65,7 @@ A random seed decides the names, addresses, passwords and hardware, so no two co
 | Tunnels | where they wanted to go through us: the website, or how many mails to how many people |
 | Fights | who removed what of whom, and who holds the server |
 | Goodbye | how long it took, and why it ended |
+| What was missing | commands and options that Room 22 only acts out, so I know what to build next |
 
 ![A recorded test visit: the commands on the left, what each one means on the right. The person follows a key to the build server, enters a container and opens the database.](docs/replay.svg)
 
@@ -76,8 +82,11 @@ Each command also gets a plain sentence and its MITRE ATT&CK technique. Attacker
 | `room22 live` | shows what happens at this moment, with explanations |
 | `room22 ring` | who holds the server, and the last fights |
 | `room22 visits`, `replay`, `timeline`, `families`, `report` | look at what was recorded |
+| `room22 why`, `why ID` | why they left, with the proof and how sure that is: wrong password, their own clock ran out, another attacker, a limit, only an exam |
+| `room22 gaps` | what attackers asked for and Room 22 cannot do yet, the most wanted first |
 | `room22 cowrie 7` | the last 7 days in the JSON format of Cowrie, so tools made for Cowrie can read them |
-| `room22 abuse 1` | a list of attackers for AbuseIPDB, without the addresses that ever logged in to your real SSH: those are yours. It is only printed: you decide if you send it |
+| `room22 abuse 1` | a list of attackers for AbuseIPDB. Each line says how sure we are. Weak proof, old addresses, addresses from your last list, Tor exits (when you add a list of them) and your own addresses stay out. It is only printed: you decide if you send it |
+| `room22 iocs 7` | files, links, mining pools, wallets and keys of attackers, each with how sure we are |
 
 **A bell for your phone.** `room22-bell` can send one short message when a person comes in. It is off until you give it an address. It is the only part with a way to the internet, so it knows only a time and a visit number.
 
@@ -120,7 +129,7 @@ The visits in `demo/` were made by the tests. They are not real attacks.
 
 ## Safety
 
-There is no real shell. About 350 commands are imitated in Python, and nothing a visitor types or uploads is ever run.
+There is no real shell. Almost 500 commands are imitated in Python, and nothing a visitor types or uploads is ever run.
 
 But every program can have a hole, so Room 22 is built as if somebody will find one. It is two programs that share nothing but a pipe:
 
@@ -139,7 +148,7 @@ attacker ──> systemd ──> front door ──────> pipe ──> sto
 `tests/probe.py` plays an attacker who already controls the program. It tries 67 ways out of the two rooms, and all of them are closed. While I built version 1 it found three real holes: the front door could be reset and used to call out, TCP Fast Open could do the same, and the program could talk to D-Bus.
 
 ```bash
-tests/run.sh       # 58 tests, about four minutes
+tests/run.sh       # 79 tests, about six minutes
 tests/escape.sh    # the ways out, needs sudo and systemd
 ```
 

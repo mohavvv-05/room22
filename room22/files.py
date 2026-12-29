@@ -324,6 +324,15 @@ def rm(sh, args, io):
             if path == '/':
                 for x in sh.layer.list('/'):
                     sh.layer.remove('/' + x)
+            elif any(p == path or p.startswith(path + '/') for p in sh.layer.locks):        # some of it is locked: the rest goes
+                may_change(sh, path)
+                for f, p in sorted(below(sh, clean(name), path, 0, 99), key=lambda x: -x[1].count('/')):
+                    try:
+                        if not sh.layer.list(p):
+                            sh.layer.remove(p)
+                    except DiskError as e:
+                        io.err("rm: cannot remove '%s': %s\n" % (f, why(e)))
+                        code = 1
             else:
                 may_change(sh, path)
                 gone = [(f, sh.layer.raw(p).kind) for f, p in below(sh, clean(name), path, 0, 99)] if loud else []
@@ -600,7 +609,7 @@ def chmod(sh, args, io):
             node = sh.layer.raw(path)
             if node is None or node.kind == 'l':
                 continue
-            if sh.uid not in (0, node.uid) or path.startswith(('/proc/', '/sys/')):
+            if sh.uid not in (0, node.uid) or path.startswith(('/proc/', '/sys/')) or 'i' in sh.layer.locks.get(path, ''):
                 io.err("chmod: changing permissions of '%s': Operation not permitted\n" % shown)
                 code = 1
                 continue
@@ -646,7 +655,7 @@ def chown(sh, args, io):
         for shown in list(walk(sh, name)) if 'R' in flags or 'recursive' in flags else [name]:
             path = sh.path(shown, 'h' not in flags and 'R' not in flags)
             node = sh.layer.raw(path)
-            if sh.uid or path.startswith('/proc/'):
+            if sh.uid or path.startswith('/proc/') or 'i' in sh.layer.locks.get(path, ''):
                 io.err("%s: changing %s of '%s': Operation not permitted\n" % (tool, 'ownership' if tool == 'chown' else 'group', shown))
                 code = 1
                 continue
@@ -1055,7 +1064,7 @@ def checksum(sh, args, io):
     code = 0
 
     def digest(name):
-        node = sh.layer.get(name, sh.cwd) if name != '-' else None
+        node = sh.layer.get(name, sh.cwd) if name != '-' else io.stdin.node
         if node is not None and node.sums and kind in node.sums:       # an uploaded file: its real hash
             return node.sums[kind]
         raw = (io.stdin.all() if name == '-' else sh.read(name)).encode('utf-8', 'surrogateescape')

@@ -24,6 +24,7 @@ import re
 import time
 from collections import deque
 
+from .accounts import Accounts, hash_like
 from .node import Node
 
 MOST, MOST_EACH, FILES = 80, 16, 9             # traces for everybody, and for one address
@@ -51,6 +52,35 @@ def tidy_path(path):
     return '/' + '/'.join(parts[:6])
 
 
+POINTS = {'session': 3, 'program': 3, 'service': 3, 'cron': 2, 'key': 2, 'user': 2, 'file': 1}
+
+
+def network(ip):
+    """The neighbourhood of an address: /16, or /32 for IPv6. Rented servers often come as a block."""
+    return ':'.join(ip.split(':')[:2]) if ':' in ip else '.'.join(ip.split('.')[:2])
+
+
+def points(fight, before=(), person=None, others=1, gang=lambda ip: ip):
+    """(points, why it is less) of one fight.
+
+    Removing something is easy: most scripts begin with "kill everything".
+    So a win counts by what was taken, and it counts less when it was no
+    real fight: the same network, the same loser again, a blind sweep, or
+    something that stood there for only a moment."""
+    kinds = fight['what']
+    full = sum(POINTS.get(k, 1) * min(2, kinds.count(k)) for k in set(kinds)) + 5 * fight['belt']
+    if network(fight['by']) == network(fight['of']):
+        return 0, 'the same network'
+    if any(gang(f['by']) == gang(fight['by']) and gang(f['of']) == gang(fight['of']) and 0 <= fight['t'] - f['t'] < 86400 for f in before):
+        return 0, 'the same two again'
+    less = []
+    if person is False and (others > 1 or sum(gang(f['by']) == gang(fight['by']) and fight['t'] - f['t'] < 86400 for f in before) >= 2):
+        less.append('a blind sweep')
+    if fight['held'] < 60:
+        less.append('it stood there for less than a minute')
+    return max(1, full >> len(less)), ' and '.join(less)
+
+
 class Trace:
     """One thing that somebody left. Only these few facts exist for the others."""
     FIELDS = ('role', 'kind', 'ip', 'visit', 'since', 'path', 'name', 'size', 'mode', 'user', 'uid', 'pid', 'cpu', 'rss', 'gpu', 'mark', 'look', 'when')
@@ -72,6 +102,8 @@ class View:
 
     def __init__(self, ring, role):
         self.nodes, self.names, self.lines, self.files, self.programs = {}, {}, {}, {}, []
+        # These lists change too when somebody makes a user or changes a password
+        self.more = {'/etc/shadow', '/etc/group'} if any(r == role for r, _ in ring.accounts.changes) or any(t.role == role and t.kind == 'user' for t in ring.traces) else ()
         for t in ring.traces:
             if t.role != role:
                 continue
@@ -101,6 +133,7 @@ class Ring:
         self.king, self.before = None, None                  # who holds the server, and who held it last
         self.gangs, self.bands, self.last_gang = {}, {}, 0   # address -> gang, key or program -> gang
         self.pids, self.views, self.inside = {}, {}, []
+        self.accounts = Accounts(seed, self.same)
         self.dirty = False
 
     # --- what others see ---------------------------------------------------
@@ -140,7 +173,7 @@ class Ring:
             body = blob(t.look.encode()) + (blob(b'\1\0\1') + blob(b'\0' + bytes([raw[0] | 128]) + raw[1:size]) if t.look == 'ssh-rsa' else blob(raw[:size]))
             return '%s %s %s' % (t.look, base64.b64encode(body).decode(), t.name)
         if t.kind == 'user':
-            return '%s:x:%d:%d::/home/%s:/bin/bash' % (t.name, t.uid, t.uid, t.name)
+            return '%s:x:%d:%d::%s:/bin/bash' % (t.name, t.uid, t.uid, '/root' if t.look == 'root' else '/home/' + t.name)
         return '%s %s%s >/dev/null 2>&1' % (t.when, 'root ' if t.path.startswith('/etc/') else '', t.name)
 
     def is_mine(self, t, layer):
@@ -159,6 +192,27 @@ class Ring:
         new.data, new.size, new.tag, new.sums = text[:at] + ''.join(l + '\n' for l in lines) + text[at:], None, None, None
         new.mtime = max([new.mtime] + [int(t.since) for t in self.view(layer.role).lines[path]])
         return new
+
+    def completed(self, layer, path, node):
+        """/etc/shadow and /etc/group: they must say the same as /etc/passwd and the last password."""
+        text, now = node.text(layer.shell) if node is not None else '', time.time()
+        have = {l.split(':')[0] for l in text.splitlines()}
+        if path == '/etc/shadow':
+            for (role, user), row in self.accounts.changes.items():
+                last = row[-1]
+                if role == layer.role and user in have and last['ip'] != layer.guest.ip:
+                    text = re.sub('^%s:[^:\n]*:[^:\n]*:' % re.escape(user), lambda m: '%s:%s:%d:' % (user, hash_like(last['h'], user), last['t'] // 86400), text, count=1, flags=re.M)
+        for t in self.view(layer.role).lines.get('/etc/passwd', ()):
+            if t.kind == 'user' and t.name not in have:
+                made = self.accounts.of(layer.role, t.name)
+                text += '%s:x:%d:\n' % (t.name, t.uid) if path == '/etc/group' else '%s:%s:%d:0:99999:7:::\n' % (t.name, hash_like(made[-1]['h'], t.name) if made else '!', min(now, t.since) // 86400)
+        new = node.copy() if node is not None else Node('f', '', 0o640)
+        new.data, new.size, new.tag, new.sums = text, None, None, None
+        return new
+
+    def users(self, role):
+        """{name: number} of the users that attackers made on this machine."""
+        return {t.name: t.uid for t in self.view(role).lines.get('/etc/passwd', ()) if t.kind == 'user'}
 
     def rows(self, layer):
         """The programs of the others, for ps, top and /proc."""
@@ -209,6 +263,8 @@ class Ring:
             if key not in found and not t.down:              # they took it away themselves
                 self.traces.remove(t)
                 changed = True
+                if t.kind == 'user':
+                    self.accounts.drop(t.role, t.name)
         room = MOST_EACH - sum(t.ip == guest.ip for t in self.traces)
         for key, t in sorted(found.items(), key=lambda x: x[1].kind == 'file'):      # what stays goes first
             if key in mine or t.kind == 'file' and self.theirs(t, guest):
@@ -224,6 +280,8 @@ class Ring:
             changed = True
             if t.mark and t.kind in ('key', 'program', 'file'):
                 self.join(guest.ip, t.mark)
+            if t.kind == 'user' and t.when == 'hash' and not self.accounts.of(t.role, t.name):
+                self.accounts.change(t.role, t.name, None, guest.ip, guest.visit)      # they wrote a hash in /etc/passwd
         if changed:
             self.trim()
             self.changed()
@@ -247,7 +305,7 @@ class Ring:
         for path, n in layer.mine.items():
             if n is None or n.kind != 'f':
                 continue
-            if path.endswith('/authorized_keys'):
+            if path.endswith(('/authorized_keys', '/authorized_keys2')):
                 for kind, blob, note in KEY.findall(n.data if isinstance(n.data, str) else '')[:4]:
                     t = Trace(**base, kind='key', path=path, name='@'.join(tidy(n) for n in (note or 'root@localhost').split('@')[:2]), mark=hashlib.sha256(blob.encode()).hexdigest()[:32], look=kind if kind in KEY_TYPES else 'ssh-rsa')
                     if not any(o.kind == 'key' and o.mark == t.mark and o.path == path for o in out) and blob not in text_of(disk.get(path)):
@@ -258,7 +316,7 @@ class Ring:
                 for l in text_of(n).splitlines():
                     f = l.split(':')
                     if len(f) > 6 and f[0] not in old and f[2].isdigit():
-                        t = Trace(**base, kind='user', path=path, name=tidy(f[0]), uid=int(f[2]) if int(f[2]) < 60000 else 1000)
+                        t = Trace(**base, kind='user', path=path, name=tidy(f[0]), uid=int(f[2]) if int(f[2]) < 60000 else 1000, look='root' if f[5] == '/root' else '', when='hash' if len(f[1]) > 4 else '')
                         t.real = path, l
                         out.append(t)
             elif path.startswith(CRONTABS):
@@ -357,6 +415,7 @@ class Ring:
                 del self.planted[blob]
         if t.kind == 'user':
             self.welcome.get(t.ip, {}).pop(t.name, None)
+            self.accounts.drop(t.role, t.name)
         guest = self.guests.get(t.ip)
         layer = guest and guest.layers.get(t.role)
         if not layer or t.loose or not t.real:
@@ -385,6 +444,10 @@ class Ring:
                 self.killed(layer, t.pid)
 
     # --- gangs and the belt ----------------------------------------------------------
+    def same(self, a, b):
+        """Are these two addresses one gang, as far as we know?"""
+        return a == b or a in self.gangs and self.gangs[a] == self.gangs.get(b)
+
     def gang(self, ip):
         if ip not in self.gangs:
             if len(self.gangs) > 2000:
@@ -464,6 +527,7 @@ class Ring:
             k = self.king
             fight = {'t': round(time.time()), 'by': guest.ip, 'visit': guest.visit, 'of': ip, 'their': things[0].visit, 'what': [t.kind for t in things][:12],
                      'held': int(time.time() - min(t.since for t in things)), 'belt': bool(k and k['ip'] == guest.ip and k['over'] == ip)}
+            fight['points'], fight['less'] = points(fight, self.fights, guest.person, len(losers), self.gang)
             self.fights.append(fight)
             self.dirty = True
             guest.note('won', **{('over' if a == 'of' else a): b for a, b in fight.items() if a not in ('t', 'by', 'visit')})
@@ -477,7 +541,8 @@ class Ring:
     def opens(self, blob, user):
         """A key from before we started again still works, until somebody removes it."""
         mark = hashlib.sha256(blob.encode()).hexdigest()[:32]
-        return any(t.kind == 'key' and t.mark == mark and t.path == ('/root' if user == 'root' else '/home/' + user) + '/.ssh/authorized_keys' for t in self.traces)
+        home = '/root' if user == 'root' or any(t.kind == 'user' and t.name == user and t.look == 'root' for t in self.traces) else '/home/' + user
+        return any(t.kind == 'key' and t.mark == mark and t.path in (home + '/.ssh/authorized_keys', home + '/.ssh/authorized_keys2') for t in self.traces)
 
     # --- to the storage program, and back -------------------------------------------
     def wipe(self):
@@ -485,9 +550,9 @@ class Ring:
 
     def state(self):
         self.dirty = False
-        near = {t.ip for t in self.traces} | {f[k] for f in self.fights for k in ('by', 'of')} | ({self.king['ip']} if self.king else set())
+        near = {t.ip for t in self.traces} | {f[k] for f in self.fights for k in ('by', 'of')} | ({self.king['ip']} if self.king else set()) | {c['ip'] for row in self.accounts.changes.values() for c in row} | {ip for _, who in self.accounts.opened.values() for ip in who}
         return {'v': 1, 't': round(time.time()), 'traces': [t.facts() for t in self.traces], 'king': self.king, 'fights': list(self.fights),
-                'gangs': {ip: g for ip, g in self.gangs.items() if ip in near}, 'bands': dict(list(self.bands.items())[-300:]), 'pids': self.pids}
+                'gangs': {ip: g for ip, g in self.gangs.items() if ip in near}, 'bands': dict(list(self.bands.items())[-300:]), 'pids': self.pids, 'accounts': self.accounts.state()}
 
     def load(self, data):
         """Read it back. Nothing in it is trusted: every field is made clean again."""
@@ -512,8 +577,12 @@ class Ring:
             self.king = {'gang': int(num(k.get('gang'))), 'ip': k['ip'], 'visit': text(k.get('visit'), 10), 'since': min(num(k.get('since')), now), 'over': address(k.get('over'))}
         for f in data.get('fights', [])[-60:]:
             if address(f.get('by')) and address(f.get('of')):
-                self.fights.append({'t': int(num(f.get('t'))), 'by': f['by'], 'visit': text(f.get('visit'), 10), 'of': f['of'], 'their': text(f.get('their'), 10),
+                fight = ({'t': int(num(f.get('t'))), 'by': f['by'], 'visit': text(f.get('visit'), 10), 'of': f['of'], 'their': text(f.get('their'), 10),
                                     'what': [w for w in f.get('what', []) if w in KINDS + ('session',)][:12], 'held': int(num(f.get('held'))), 'belt': f.get('belt') is True})
+                there = isinstance(f.get('points'), int)     # fights from before we counted points get them now
+                fight['points'], fight['less'] = (int(num(f['points'], 99)), text(f.get('less'), 80)) if there else points(fight, self.fights, gang=lambda ip: self.gangs.get(ip, ip))
+                self.fights.append(fight)
+        self.accounts.load(data.get('accounts') or {})
         self.trim()
         self.belt()
         self.views = {}

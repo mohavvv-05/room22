@@ -17,20 +17,24 @@ import re
 import signal
 import time
 
+from . import kits
 from .living import load
-from .manners import answer
+from .manners import RECENT, answer, missed
 from .node import DiskError, Node
 from .parse import DECLARE, Incomplete, Parser, ShellSyntax
 from .patterns import escape, shape
 from .tools import sort_of, start
 
-MAX_STEPS = 4000             # commands and loop turns in one line
+MAX_STEPS = 12000             # commands and loop turns in one line
 MAX_LOOPS = 200              # turns of one while loop
 MAX_OUTPUT = 256 * 1024      # characters one line may print
-MAX_TEXT = 64 * 1024         # characters in one variable or pipe
+MAX_TEXT = 64 * 1024         # characters in one variable
+MAX_PIPE = 1024 * 1024       # characters between two commands: a whole log, or a kit in base64
 MAX_FIELDS = 2000            # words after $x and * are replaced
-MAX_TIME = 0.6               # seconds of processor time one line may use
-AWAY, AWAY_STEPS = 45, 600    # seconds and steps we follow something in the background
+MAX_TIME = 0.8               # seconds of processor time one line may use
+AWAY, AWAY_LOOP = 7200, 45    # seconds of fake time we follow a job in the background, and a loop in it (a watchdog)
+LOOKS = 1024 * 1024          # letters of one visit that we search for clues
+AWAY_STEPS, AWAY_TIME = 20000, 1.2    # its own steps and processor time, for all jobs of one line together
 MAX_WAIT = 12                # seconds one line may make a program wait (sleep, wget)
 BURST, REFILL = 9.0, .05     # processor time one visitor may use, and how fast it comes back
 
@@ -74,6 +78,7 @@ class In:
     def __init__(self, text='', keys=False):
         self.text, self.pos = text, 0
         self.keys = keys                 # True when it is somebody's keyboard
+        self.node = None                 # the file behind "< file", when we know more than its text
 
     def all(self):
         rest, self.pos = self.text[self.pos:], len(self.text)
@@ -91,13 +96,13 @@ class In:
 class Pipe:
     """Collects text inside $(...) or between two commands."""
 
-    def __init__(self):
-        self.parts, self.size = [], 0
+    def __init__(self, most=MAX_TEXT):
+        self.parts, self.size, self.most = [], 0, most
 
     def write(self, text):
+        if self.size < self.most:                # what fits, not all or nothing
+            self.parts.append(text[:self.most - self.size])
         self.size += len(text)
-        if self.size <= MAX_TEXT:
-            self.parts.append(text)
 
     def text(self):
         return ''.join(self.parts)
@@ -108,18 +113,28 @@ class ToFile:
 
     def __init__(self, shell, path, append):
         self.shell, self.path, self.append = shell, path, append
-        self.parts, self.size = [], 0
+        self.parts, self.size, self.more = [], 0, 0
+        self.like = None                         # cat big > copy: the copy is as big as the first
 
     def write(self, text):
+        left = MAX_OUTPUT * 2 - self.size
+        if left > 0:
+            self.parts.append(text[:left])
         self.size += len(text)
-        if self.size > MAX_OUTPUT * 2:
-            raise DiskError('write error: No space left on device')
-        self.parts.append(text)
+        if len(text) > left:                     # after that we only count
+            self.more += len(text[max(0, left):].encode('utf-8', 'surrogateescape'))
 
     def close(self):
         text, self.parts = ''.join(self.parts), []
         if text:
             self.shell.store(self.path, text, True, how='append' if self.append else 'write')
+            known = self.shell.brought
+            if known and self.size == len(known[0]) > 1000 and known[0].startswith(text):
+                self.shell.layer.change(self.path, size=known[1].sums.size)       # cat > file: all of it
+            elif self.like and not self.append:
+                self.shell.layer.change(self.path, size=self.like.size, sums=self.like.sums)
+            elif self.more:
+                self.shell.layer.change(self.path, size=self.shell.layer.raw(self.path).length(self.shell) + self.more)
 
 
 class Screen:
@@ -175,6 +190,14 @@ class Shell:
         self.vars.update(PWD=self.cwd, SSH_CLIENT='%s %d 22' % came_from, SSH_CONNECTION='%s %d %s 22' % (*came_from, world.ip))
         if tty:
             self.vars.update(TERM='xterm-256color', SSH_TTY='/dev/pts/0')
+        if not world.box and above is None:      # what the login itself adds
+            self.vars.update(XDG_RUNTIME_DIR='/run/user/%d' % self.uid, XDG_SESSION_TYPE='tty', XDG_SESSION_CLASS='user', DBUS_SESSION_BUS_ADDRESS='unix:path=/run/user/%d/bus' % self.uid)
+            if world.system.family == 'redhat':
+                self.vars['MAIL'] = '/var/spool/mail/' + user
+            elif not tty:
+                self.vars['MAIL'] = '/var/mail/' + user
+            else:
+                self.vars.update(MOTD_SHOWN='pam', LESSOPEN='| /usr/bin/lesspipe %s', LESSCLOSE='/usr/bin/lesspipe %s %s')
         self.exported = set(self.vars) - {'IFS'}
         self.funcs, self.args, self.name, self.arrays = {}, [], '-bash' if tty and above is None else 'bash', {}
         self.aliases = self.usual_aliases() if tty else {}
@@ -188,6 +211,9 @@ class Shell:
         self.front, self.direct, self.pipe_texts, self.texts = None, False, [], {}
         layer.pids = layer.pids or world.top_pid
         self.session = 1000 + layer.pids % 7000
+        if 'XDG_SESSION_TYPE' in self.vars:
+            self.vars['XDG_SESSION_ID'] = str(self.session)
+            self.exported.add('XDG_SESSION_ID')
         self.start_processes(above)
         self.current = self.pid
         self.traps, self.flags, self.frozen, self.sources, self.numbers, self.calls = {}, set(), set(), {}, set(), []
@@ -196,11 +222,29 @@ class Shell:
         self.option_at, self.kept, self.fds, self.tubes = (0, 1), None, 64, {}
 
     # --- who we are --------------------------------------------------------
+    @property
+    def users(self):
+        """{name: (number, home)}: everybody in /etc/passwd at this moment."""
+        return self.layer.people(self.world)[0]
+
+    @property
+    def groups(self):
+        return self.layer.people(self.world)[1]
+
     def become(self, user):
-        self.user = user
-        self.uid, self.home = self.world.users.get(user, (1000, '/home/' + user))
-        self.gids = {g for g, _ in self.world.groups.get(user, [(self.uid, user)])}
+        users = self.users
+        self.uid, self.home = users.get(user, (1000, '/home/' + user))
+        self.user = next((n for n, (uid, _) in users.items() if uid == self.uid), user) if user in users else user      # two names, one number: Linux shows the first
+        self.gids = {g for g, _ in self.groups.get(user, [(self.uid, user)])}
         self.vars.update(HOME=self.home, USER=user, LOGNAME=user)
+
+    def knows(self, role, user, word):
+        """Is this the password of that user? The last one that somebody set is the only right one."""
+        own = self.guest.passwords if self.guest else {}
+        if (role, user) in own:
+            return own[role, user] == word
+        said = self.layer.ring.accounts.says(role, user, word, self.ip) if self.layer.ring else None
+        return self.world.co.password_opens(role, user, word, self.ip) if said is None else said
 
     def usual_aliases(self):
         s = self.world.system
@@ -274,9 +318,9 @@ class Shell:
         rows = [p for p in self.layer.born if p['pid'] not in self.layer.dead and p.get('down', 0) <= now] + self.chain
         if self.layer.ring:
             rows += self.layer.ring.rows(self.layer) + self.layer.ring.shells(self.layer)
-        for i, text in enumerate(self.pipe_texts):
+        for i, (text, pid) in enumerate(self.pipe_texts):
             if text and i != self.at:
-                rows.append(self.row(self.current + 1 + i, text))
+                rows.append(self.row(pid, text))
         if self.current != self.pid:
             rows.append(self.row(self.current, self.doing))
         return rows
@@ -323,6 +367,7 @@ class Shell:
     def begin(self):
         self.shown, self.when, self.printed, self.steps, self.delay = [], [], 0, 0, 0.0
         self.fields_used, self.app, self.next, self.level = 0, None, None, 0
+        self.spare = AWAY_TIME, AWAY_STEPS
         self.layer.shell = self
         self.tubes.clear()
 
@@ -417,9 +462,10 @@ class Shell:
     def step(self, size=1):
         """One more command or loop turn. A file in a long list counts less."""
         self.steps += size
-        if self.lonely and self.steps > self.lonely[1]:
-            raise self.stays()
-        if self.steps > MAX_STEPS:
+        if self.lonely:
+            if self.steps > self.lonely[1]:
+                raise SessionOver('too many steps')
+        elif self.steps > MAX_STEPS:
             raise SessionOver('too many steps')
 
     # --- walking the tree ------------------------------------------------
@@ -455,26 +501,43 @@ class Shell:
             self.calm -= 1
 
     def background(self, item, io):
-        """something &"""
-        pid, wait = self.tick(), self.delay
+        """something &
+
+        A dropper starts its miner in the background, after a "sleep 8m", so
+        that nobody looks any more. We run it at once, with a clock of its
+        own, and with its own limit: the line itself goes on when it is reached.
+        """
+        pid, wait, steps, rest = self.tick(), self.delay, self.steps, None
         if self.tty and self.level == 0:
             io.err('[1] %d\n' % pid)
         self.vars['!'], self.apart = str(pid), pid
-        above, self.lonely = self.lonely, (self.delay + AWAY, self.steps + AWAY_STEPS)
+        above, self.lonely, deep = self.lonely, (self.delay + AWAY, self.steps + self.spare[1], self.delay + AWAY_LOOP), (self.level, self.loops, self.calm)
+        name = self.name
+        if not above:
+            rest, began = signal.setitimer(signal.ITIMER_PROF, max(.02, self.spare[0]))[0], time.process_time()
         try:
             self.inside(item, io)
-        except Stays as e:
-            if above:                        # something in the background of something in the background
-                self.lonely = None
+        except (Stays, SessionOver) as e:
+            if isinstance(e, SessionOver):
+                if above:                    # the first one of them decides
+                    raise
+                self.event('limit', why='background: ' + str(e), name=self.name[:120])
+                self.level, self.loops, self.calm = deep
+                e = self.stays(name)
             if len(self.layer.born) < 30:
                 self.layer.born.append(dict(user=self.user, pid=pid, ppid=1, cpu=0.0, mem=0.0, vsz=7240, rss=3480, tty='pts/0' if self.tty else '?', stat='S', cmd=str(e), exe='/usr/bin/bash', t=time.time(), unit='ssh.service'))
         finally:
             self.delay, self.apart, self.status, self.lonely = wait, None, 0, above
+            if not above:
+                self.spare = max(0, self.spare[0] - time.process_time() + began), max(20, self.spare[1] - self.steps + steps)
+                self.steps = steps
+                signal.setitimer(signal.ITIMER_PROF, max(.01, rest) if rest else 0)
 
-    apart = lonely = None
+    apart = lonely = brought = None
 
-    def stays(self):
-        name = self.name if self.name not in ('-bash', 'bash', 'sh') else ''
+    def stays(self, name=None):
+        name = name or self.name
+        name = name if name not in ('-bash', 'bash', 'sh') else ''
         return Stays(('/bin/bash ' + name).strip()[:200])
 
     def do_pipe(self, node, io):
@@ -483,10 +546,10 @@ class Shell:
         if len(nodes) > 1:
             codes = []
             before = self.pipe_texts, self.at
-            self.pipe_texts = [self.plain(n) for n in nodes]
+            self.pipe_texts = [(self.plain(n), self.tick()) for n in nodes]
             stdin = io.stdin
             for i, n in enumerate(nodes[:-1]):
-                pipe, self.at, self.direct = Pipe(), i, False
+                pipe, self.at, self.direct = Pipe(MAX_PIPE), i, False
                 self.inside(n, IO(stdin, pipe, io.e, io.more))
                 codes.append(self.status)
                 stdin = In(pipe.text())
@@ -590,11 +653,11 @@ class Shell:
             first, test, step = node[1]
             self.sum(first)
             self.status = 0
-            for _ in range(MAX_LOOPS * 5):
+            for _ in range(MAX_LOOPS * 5 if not self.lonely else MAX_LOOPS * 2):
                 if test and ''.join(self.part(p) for p in test).strip() and not self.sum(test) or self.turn(node[2], io):
                     return self.status
                 self.sum(step)
-            raise SessionOver('endless loop')
+            raise self.stays() if self.lonely else SessionOver('endless loop')
         return self.within(node[3], io, work)
 
     def do_cond(self, node, io):
@@ -648,7 +711,7 @@ class Shell:
             if self.turn(node[2], io):
                 return self.status
             last = self.status
-        raise SessionOver('endless loop')
+        raise self.stays() if self.lonely else SessionOver('endless loop')
 
     def turn(self, body, io):
         self.loops += 1
@@ -816,7 +879,15 @@ class Shell:
                 self.calls.pop()
         if name in self.builtins:
             return self.guard(self.builtins[name], args, io)
+        before = self.current, self.doing
         self.current, self.doing = self.tick(), ' '.join(args)[:400]
+        try:
+            return self.start(name, args, io)
+        finally:
+            if not (self.app or self.next):                  # it ended: nobody may find it in /proc now
+                self.current, self.doing = before
+
+    def start(self, name, args, io):
         path = self.find(name)
         node = self.layer.get(path) if path else None
         if node is None:
@@ -839,8 +910,16 @@ class Shell:
         if learn:
             self.event('look', at=learn, how=' '.join(args)[:120])
         try:
-            said = answer(self, args, io) if len(args) > 1 and not self.world.box else None
-            return func(self, args, io) if said is None else said
+            said, mark = answer(self, args, io) if len(args) > 1 and not self.world.box else None, len(RECENT)
+            if said is not None:
+                return said
+            try:
+                return func(self, args, io)
+            finally:
+                if len(RECENT) > mark:
+                    unused = missed(args[0], mark)
+                    if unused:               # it goes on "room22 gaps": what to build next
+                        self.event('gap', name=args[0][:40], what='option', how=unused)
         except DiskError as e:
             io.err('%s: %s\n' % (args[0], e))
             return 1
@@ -888,6 +967,8 @@ class Shell:
         self.level += 1
         if self.level > 12:
             raise SessionOver('too deep')
+        if len(text) > 40:
+            self.clues(args[0], text)
         mine = 'args', 'name', 'cwd', 'vars', 'arrays', 'funcs', 'aliases', 'flags', 'scopes', 'traps', 'frozen', 'kept', 'calm', 'loops', 'sourcing'
         saved = {k: getattr(self, k) for k in mine}
         self.args, self.name, self.scopes, self.traps, self.kept = args[1:], args[0], [], {}, None      # a new shell only gets what is exported
@@ -930,15 +1011,16 @@ class Shell:
         finally:
             self.level -= 1
 
-    def find(self, name):
+    def find(self, name, shown=False):
+        """The file of a command. shown: as "which" writes it, before the links."""
         if '/' in name:
             path = self.path(name)
-            return path if self.layer.raw(path) else None
+            return (name if shown else path) if self.layer.raw(path) else None
         for folder in self.vars.get('PATH', '').split(':')[:20]:
             path = self.path(folder.rstrip('/') + '/' + name) if folder else None
             node = self.layer.raw(path) if path else None
             if node is not None and node.kind == 'f' and node.mode & 0o111:
-                return path
+                return folder.rstrip('/') + '/' + name if shown else path
         return None
 
     # --- files -----------------------------------------------------------
@@ -1005,6 +1087,19 @@ class Shell:
         self.layer.write(path, text, append, self.uid)
         if text and not (old is not None and old.kind == 'c'):
             self.event('write', path=path[:200], text=text[:4000], size=len(text), op=how)
+            if how != 'unpack' and len(text) > 40 and '/authorized_keys' not in path:
+                self.clues(path, text)
+
+    def clues(self, path, text):
+        """Addresses and wallets in a text they wrote, or in a script they start."""
+        purse, mark = self.layer.purse, hash(text[:kits.READ])
+        if mark in purse.looked or purse.looks > LOOKS:                  # the same text again, or a loop that writes for ever
+            return
+        purse.looked.add(mark)
+        purse.looks += min(len(text), kits.READ)
+        found = kits.clues(text)
+        if found:
+            self.event('clue', path=path[:200], **found)
 
     def redirected(self, redirects, io):
         files = []
@@ -1021,6 +1116,7 @@ class Shell:
                 raise DiskError('connect: Connection timed out\nbash: %s: Connection timed out' % name)
             elif op == '<':
                 io.stdin = In(self.read(name))
+                io.stdin.node = self.layer.get(name, self.cwd)
             elif op in ('>&', '<&') and (name.isdigit() or name == '-'):
                 target = Nowhere() if name == '-' else io.o if name == '1' else io.e if name == '2' else io.more.get(name, io.stdin if name == '0' else None)
                 if target is None:
@@ -1067,6 +1163,10 @@ class Shell:
                 self.store(path, '')
             except DiskError as e:
                 raise DiskError('%s: %s' % (name, str(e).rsplit(': ', 1)[-1])) from None
+        elif self.uid and not self.allowed(node, 2):
+            raise DiskError('%s: Permission denied' % name)
+        elif 'i' in self.layer.locks.get(path, ''):
+            raise DiskError('%s: Operation not permitted' % name)
         return ToFile(self, path, append)
 
     # --- turning words into arguments ------------------------------------
@@ -1133,7 +1233,7 @@ class Shell:
         if text[:1] != '~':
             return text
         name, slash, rest = text[1:].partition('/')
-        home = self.home if not name else self.vars.get('OLDPWD') if name == '-' else self.cwd if name == '+' else self.world.users.get(name, (0, None))[1]
+        home = self.home if not name else self.vars.get('OLDPWD') if name == '-' else self.cwd if name == '+' else self.users.get(name, (0, None))[1]
         return text if home is None else home + slash + rest
 
     def listed(self, p):

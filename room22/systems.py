@@ -3,6 +3,8 @@
 Every command, file and banner reads these facts, so a machine never says
 "Debian" in one place and "Ubuntu" in another.
 """
+import calendar
+import time
 
 
 class System:
@@ -119,3 +121,11 @@ def packages(system, extra):
             out[name] = ROCKY.get(name, system.kernel.rsplit('.', 1)[0])
     out.update(extra)
     return dict(sorted(out.items(), key=lambda x: x[0].lower()))
+
+# Test programs compare the size of well-known programs with the real one. (size, day it was built)
+COREUTILS = set('arch base64 basename cat chgrp chmod chown cp cut date dd df dir dirname du echo env expr factor false fold head hostid id install join link ln logname ls md5sum mkdir mkfifo mknod mktemp mv nice nl nohup nproc numfmt od paste '
+                'printenv printf pwd readlink realpath rev rm rmdir seq sha1sum sha224sum sha256sum sha384sum sha512sum shred shuf sleep sort split stat stdbuf stty sum sync tac tail tee test timeout touch tr true truncate tsort tty uname uniq unlink users vdir wc who whoami yes'.split())
+BUILT = {k: int(calendar.timegm(time.strptime(v, '%Y-%m-%d'))) for k, v in {'ubuntu20': '2019-09-05', 'ubuntu22': '2022-02-07', 'debian11': '2020-09-24', 'slim': '2020-09-24', 'rocky8': '2021-07-09'}.items()}
+SIZES = {'ubuntu20': {'ls': 142144, 'cat': 43416, 'cp': 153976, 'mv': 149888, 'date': 108920, 'echo': 39256, 'bash': 1183448, 'dash': 129816, 'sh': 129816, 'chattr': 14656, 'lockr': 14656, 'lsattr': 14656, 'python3': 5490488, 'perl': 3478464},
+         'ubuntu22': {'ls': 138208, 'cat': 35280, 'bash': 1396520, 'dash': 125688, 'sh': 125688}, 'debian11': {'ls': 147176, 'cat': 43936, 'bash': 1234376, 'dash': 125560, 'sh': 125560}}
+SIZES['slim'] = SIZES['debian11']

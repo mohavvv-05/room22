@@ -172,9 +172,10 @@ async def login(room, line, visit):
         password = await line.ask(b'Password: ', True) if user is not None else None
         if password is None:
             return False
-        good = room.lets_in(visit.ip, user, password)
+        no = room.why_not(visit.ip, user, password)
+        good = not no
         visit.tries += 1
-        visit.event('login', user=user[:64], password=password[:128], ok=good, by='telnet')
+        visit.event('login', user=user[:64], password=password[:128], ok=good, by='telnet', **({'no': no} if no else {}))
         room.passed_on(visit, user, password)
         room.remember_login(visit.ip, user, 'password', good)
         if good:

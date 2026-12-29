@@ -63,6 +63,15 @@ class Attacks(unittest.IsolatedAsyncioTestCase):
             for _, w in open_:
                 w.close()
 
+    async def test_many_keys(self):
+        """Refused keys count like wrong passwords: after six the door says goodbye."""
+        async with Lab() as lab:
+            keys = [asyncssh.generate_private_key('ssh-ed25519') for _ in range(9)]
+            with self.assertRaises(asyncssh.Error):
+                await lab.connect(password=None, client_keys=keys)
+            await asyncio.sleep(.2)
+            self.assertEqual([e['ok'] for e in lab.events('login')], [False] * 6)
+
     async def test_strange_clients(self):
         async with Lab(idle=2, longest=6, idle_person=2, longest_person=6) as lab:
             c = await lab.login()

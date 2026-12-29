@@ -269,7 +269,8 @@ def passwd(sh, user):
     if not first or first != again:
         yield 'Sorry, passwords do not match.\npasswd: Authentication token manipulation error\npasswd: password unchanged\n'
         return 10
-    sh.event('password', user=user, new=first[:60])
+    from .people import set_password
+    set_password(sh, user, first)
     yield 'passwd: password updated successfully\n' if sh.world.system.family == 'debian' else 'passwd: all authentication tokens updated successfully.\n'
     return 0
 
@@ -277,7 +278,7 @@ def passwd(sh, user):
 def su(sh, user, make):
     """su asks for the password of the other user."""
     word = yield Ask('Password: ', True)
-    good = bool(word) and sh.world.co.password_opens(sh.world.role, user, word, sh.ip)
+    good = bool(word) and sh.knows(sh.world.role, user, word)
     sh.event('inside-login', to=sh.world.host, user=user, password=(word or '')[:128], ok=good)
     if not good:
         yield Rest(1.6)
@@ -301,7 +302,7 @@ def sudo(sh, knows, then):
         yield 'Sorry, try again.\n' if n < 2 else 'sudo: 3 incorrect password attempts\n'
     else:
         return 1
-    if sh.user not in [n for n, gs in sh.world.groups.items() if any(g == sh.world.system.admins for _, g in gs)]:
+    if sh.user not in [n for n, gs in sh.groups.items() if any(g == sh.world.system.admins for _, g in gs)]:
         yield '%s is not in the sudoers file.  This incident will be reported.\n' % sh.user
         return 1
     sh.layer.sudo.append((sh.now(), '%8s : TTY=pts/0 ; PWD=%s ; USER=root ; COMMAND=%s' % (sh.user, sh.cwd, 'list')))

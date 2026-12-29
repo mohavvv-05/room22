@@ -4,6 +4,7 @@ import json
 import os
 import random
 import re
+import signal
 import sys
 import tempfile
 import time
@@ -74,6 +75,15 @@ class Lab:
                 with open(os.path.join(self.folder, name), encoding='utf-8') as f:
                     out += [json.loads(line) for line in f]
         return [e for e in out if kind is None or e['ev'] == kind]
+
+
+def worked():
+    """Processor time that this program really got. time.process_time() also counts
+    what the owner of the big machine gave to other customers ("steal" in top)."""
+    left = signal.getitimer(signal.ITIMER_VIRTUAL)[0]
+    if not left:
+        signal.setitimer(signal.ITIMER_VIRTUAL, left := 9e5)
+    return 9e5 - left
 
 
 class Screen:

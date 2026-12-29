@@ -208,7 +208,7 @@ def quiet(sh, args, io):
         return 1
     elif args[0] == 'compgen':
         want = args[-1] if len(args) > 2 and args[-1][:1] != '-' else ''
-        pool = set(sh.commands) | set(sh.builtins) if '-c' in args else set(sh.builtins) if '-b' in args else set(sh.world.users) if '-u' in args else set(sh.aliases) if '-a' in args else set()
+        pool = set(sh.commands) | set(sh.builtins) if '-c' in args else set(sh.builtins) if '-b' in args else set(sh.users) if '-u' in args else set(sh.aliases) if '-a' in args else set()
         io.out(''.join(n + '\n' for n in sorted(pool) if n.startswith(want)))
     elif args[0] == 'hash' and len(args) == 1:
         io.out('hash: hash table empty\n')
@@ -420,7 +420,7 @@ def kind_of(sh, args, io):
     flags, names = options(args)
     code = 0
     for a in names:
-        path, kinds = sh.find(a), []
+        path, kinds = sh.find(a, True), []
         if a in sh.aliases:
             kinds.append(('alias', "%s is aliased to `%s'\n" % (a, sh.aliases[a])))
         if a in KEYWORDS:

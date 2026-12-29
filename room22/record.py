@@ -13,6 +13,7 @@ from collections import deque
 ONE_CAST = 400 * 1024                # characters of one visit
 WAITING = 16 * 1024 * 1024           # bytes we keep when the storage program is slow
 QUIET = {'file', 'look', 'bait'}     # the same one is written only once per visit
+ONCE = {'key', 'unknown', 'gap', 'clue', 'inside', 'lock', 'service', 'firewall'}     # these too: a script says everything twice
 MOST_QUIET, MOST = 300, 3000
 
 
@@ -83,7 +84,7 @@ class Visit:
         self.seen, self.count, self.tries, self.received, self.sent = set(), 0, 0, 0, 0
         self.width, self.height = 80, 24
         self.person, self.tunnels, self.open_tunnels = None, 0, 0
-        self.done = False
+        self.done, self.running = False, 0       # running: commands that work at this moment
 
     def card(self):
         return {'id': self.id, 'ip': self.ip, 'user': clean(self.user or ''), 'password': clean(self.password or ''),
@@ -94,11 +95,14 @@ class Visit:
         return clean(text.replace(self.hide, '192.0.2.1') if self.hide else text)
 
     def event(self, kind, /, **data):
-        if kind in QUIET:
+        if kind in QUIET or kind in ONCE:
             key = kind, *map(str, data.values())
-            if key in self.seen or len(self.seen) >= MOST_QUIET:
+            if key in self.seen or kind in QUIET and len(self.seen) >= MOST_QUIET:
                 return
-            self.seen.add(key)
+            if len(self.seen) < MOST:
+                self.seen.add(key)
+        if self.done and kind != 'close':        # they are gone, but their script goes on
+            data['late'] = True
         self.count += 1
         if self.count > MOST and kind != 'close':
             return
@@ -124,4 +128,4 @@ class Visit:
             self.line.send({'k': 'cast', 'id': self.id, 'frames': self.frames, 'head': {
                 'version': 2, 'width': self.width, 'height': self.height, 'timestamp': int(self.started), 'room22': self.card()}})
         self.event('close', seconds=round(time.time() - self.started, 1), commands=self.commands, tries=self.tries,
-                   why=self.why or ('hung up' if self.user else 'never got in'), **({'error': why[:60]} if why else {}))
+                   why=self.why or ('hung up' if self.user else 'never got in'), **({'error': why[:60]} if why else {}), **({'busy': True} if self.running else {}))

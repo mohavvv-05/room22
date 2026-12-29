@@ -11,7 +11,10 @@
 #   sudo room22 uploads      files that attackers brought (only size and hashes are kept)
 #   sudo room22 company      the fake company, and who can go where
 #   sudo room22 cowrie 7     the last 7 days in the format of Cowrie, for other programs
-#   sudo room22 abuse 1      a list for AbuseIPDB, without your own addresses (it only prints it)
+#   sudo room22 why          why they left, and how sure that is;  why ID: the end of one visit
+#   sudo room22 gaps         what attackers asked for and Room 22 cannot do yet
+#   sudo room22 abuse 1      a list for AbuseIPDB, only with enough proof and without your own addresses
+#   sudo room22 iocs 7       files, links, pools and wallets of attackers, with how sure we are
 #   sudo room22 telnet on    open or close (off) the second door
 #   sudo room22 bell on      a message on your phone when a person comes in (or off)
 [ "$(id -u)" = 0 ] || { echo "Use: sudo room22 $*"; exit 1; }
@@ -36,8 +39,8 @@ case "$1" in
     echo "Storage:    $(systemctl is-active room22-vault.service), memory $(memory room22-vault.service)"
     echo "Telnet:     $(systemctl is-active room22-telnet.socket), bell: $(systemctl is-active room22-bell.timer)"
     echo "Recordings: $(du -sh /var/lib/private/room22 | cut -f1)" ;;
-  visits|people|replay|timeline|families|report|uploads|company|sample|live|ring|cowrie|abuse)
-    [ "$1" = abuse ] && { ROOM22_OWN=$(mine | tr '\n' ' '); export ROOM22_OWN; }
+  visits|people|replay|timeline|families|report|uploads|company|sample|live|ring|cowrie|abuse|iocs|why|gaps)
+    case "$1" in abuse|iocs) ROOM22_OWN=$(mine | tr '\n' ' '); export ROOM22_OWN ROOM22_LISTED="${ROOM22_MINE:-/var/lib/room22-mine}/listed" ;; esac
     cd /opt/room22 && PYTHONDONTWRITEBYTECODE=1 exec .venv/bin/python -m room22 "$@" --data /var/lib/private/room22 ;;
   telnet)
     case "$2" in
@@ -52,5 +55,5 @@ case "$1" in
       off) systemctl disable --now room22-bell.timer 2>/dev/null ;;
     esac
     echo "Bell: $(systemctl is-active room22-bell.timer)" ;;
-  *) sed -n '2,16p' "$0" | sed 's/^# \?//' ;;
+  *) sed -n '2,19p' "$0" | sed 's/^# \?//' ;;
 esac

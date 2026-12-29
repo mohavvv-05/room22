@@ -35,6 +35,8 @@ def clock_top(t, part):
 
 
 def short(cmd):
+    if cmd.startswith('/sbin/init'):
+        return 'systemd'                         # the first program was started as "init", but this is its name
     return cmd.strip('[]') if cmd[:1] == '[' else posixpath.basename(cmd.split()[0]).strip(':-')[:15] if cmd.split() else ''
 
 
@@ -50,19 +52,23 @@ def ident(sh, args, io):
     flags, rest = options(args)
     user = rest[0] if rest else sh.user
     if user.isdigit():
-        user = next((n for n, (i, _) in sh.world.users.items() if i == int(user[:9])), user)
-    if user not in sh.world.users:
+        user = next((n for n, (i, _) in sh.users.items() if i == int(user[:9])), user)
+    if user not in sh.users:
         io.err('id: ‘%s’: no such user\n' % user[:40])
         return 1
-    uid, groups = sh.world.users[user][0], sh.world.groups[user]
+    uid = sh.users[user][0]
+    if args[0] == 'id':                          # two names, one number: Linux shows the first name
+        user = next(n for n, (i, _) in sh.users.items() if i == uid)
+    groups = sh.groups[user]
+    gid, group = groups[0] if groups else (uid, user)
     if args[0] == 'groups':
         io.out(' '.join(g for _, g in groups) + '\n')
     elif 'G' in flags:
         io.out(' '.join(g if 'n' in flags else str(n) for n, g in groups) + '\n')
     elif 'u' in flags or 'g' in flags:
-        io.out((user if 'n' in flags else str(uid)) + '\n')
+        io.out(((user if 'n' in flags else str(uid)) if 'u' in flags else group if 'n' in flags else str(gid)) + '\n')
     else:
-        io.out('uid=%d(%s) gid=%d(%s) groups=%s%s\n' % (uid, user, uid, user, ','.join('%d(%s)' % g for g in groups),
+        io.out('uid=%d(%s) gid=%d(%s) groups=%s%s\n' % (uid, user, gid, group, ','.join('%d(%s)' % g for g in groups),
                                                        ' context=unconfined_u:unconfined_r:unconfined_t:s0-s0:c0.c1023' if sh.world.system.family == 'redhat' and not rest else ''))
 
 
@@ -154,14 +160,20 @@ def who(sh, args, io):
 def last(sh, args, io):
     w_, now, rows = sh.world, sh.now(), []
     if args[0] == 'lastb':
-        rows = [(t, ip, u, 60) for t, ip, u, _, ok in sh.layer.logins if not ok]
+        from .living import log_lines
+        rows = [(t, m[2], m[1], 60) for t, _, text in log_lines(w_, 'auth', now, sh) for m in [re.match(r'Failed password for (?:invalid user )?(\S+) from (\S+)', text)] if m]
     else:
         for i, u in enumerate([w_.people[1], w_.people[2 % len(w_.people)], w_.people[1], w_.system.first_user, w_.people[1]]):
             rows.append((now - (i + .3) * 5.3 * 86400, w_.net + str(7 + i % 3), u, 700 + 611 * i))
         rows += [(t, ip, u, 0 if sh.tty and i == 0 else 60) for i, (t, ip, u, _, ok) in enumerate(reversed(sh.layer.logins)) if ok]
-    for t, ip, u, long in sorted(rows, key=lambda r: -r[0])[:number(next((a[1:] for a in args[1:] if a[1:].isdigit()), 40))]:
-        end = '  still logged in' if not long else '- %s  (%02d:%02d)' % (time.strftime('%H:%M', time.gmtime(t + long)), long // 3600, long % 3600 // 60)
-        io.out(f'{u:<8} pts/0        {ip:<16} {stamp(t, "%a %b %e %H:%M")} {end}\n')
+    flags, names = options(args, 'nft')
+    most = str(flags.get('n') or next((a[1:] for a in args[1:] if a[:1] == '-' and a[1:].isdigit()), 40 if args[0] == 'last' else 2000))
+    full = 'F' in flags or 'fulltimes' in flags
+    if names:
+        rows = [r for r in rows if r[2] in names]
+    for t, ip, u, long in sorted(rows, key=lambda r: -r[0])[:number(most, 40)]:
+        end = '  still logged in' if not long else '- %s  (%02d:%02d)' % (stamp(t + long, '%a %b %e %H:%M:%S %Y' if full else '%H:%M'), long // 3600, long % 3600 // 60)
+        io.out(f'{u:<8} pts/0        {ip:<16} {stamp(t, "%a %b %e %H:%M:%S %Y" if full else "%a %b %e %H:%M")} {end}\n')
     io.out('\n%s begins %s\n' % ('btmp' if args[0] == 'lastb' else 'wtmp', stamp(now - 27 * 86400, '%a %b %e %H:%M:%S %Y')))
 
 
@@ -169,7 +181,7 @@ def last(sh, args, io):
 def lastlog(sh, args, io):
     io.out('Username         Port     From             Latest\n')
     seen = {u: (t, ip) for t, ip, u, _, ok in sh.layer.logins if ok}
-    for u in sh.world.users:
+    for u in sh.users:
         if u in seen or u in sh.world.people[:3]:
             t, ip = seen.get(u, (sh.now() - 5.3 * 86400 * (1 + len(u) % 4), sh.world.net + '7'))
             io.out('%-16s pts/0    %-16s %s\n' % (u, ip, stamp(t, '%a %b %e %H:%M:%S +0000 %Y')))
@@ -366,6 +378,19 @@ def free(sh, args, io):
 
 
 def filesystems(sh):
+    """[(device, kind, size, used, folder)] in KB, with what this visitor wrote on top."""
+    rows = usual_disks(sh)
+    more = {}
+    for path, n in list(sh.layer.mine.items()):
+        old = sh.layer.disk.nodes.get(path)
+        kb = lambda x: -(-x.length(sh) // 4096) * 4 if x is not None and x.kind == 'f' and x.tag != 'live' else 0
+        if kb(n) != kb(old):
+            i = max(range(len(rows)), key=lambda i: len(rows[i][4]) if path.startswith(rows[i][4].rstrip('/') + '/') else -1)
+            more[i] = more.get(i, 0) + kb(n) - kb(old)
+    return [r[:3] + (min(r[2], max(0, r[3] + more[i])),) + r[4:] if i in more else r for i, r in enumerate(rows)]
+
+
+def usual_disks(sh):
     w_, k = sh.world, 1024 * 1024
     if w_.box:
         return [('overlay', 'overlay', w_.disk_gb * k, int(w_.disk_gb * k * .44), '/'), ('tmpfs', 'tmpfs', 65536, 0, '/dev'), ('shm', 'tmpfs', 65536, 0, '/dev/shm'), ('/dev/vdb1', 'ext4', w_.disk_gb * k, int(w_.disk_gb * k * .44), '/etc/hosts')]
@@ -499,7 +524,7 @@ FIELDS = {'pid': ('PID', 1), 'ppid': ('PPID', 1), 'user': ('USER', 0), 'uid': ('
 def field(sh, p, name, now):
     t = used(p, now)
     e = int(max(0, now - p['t']))
-    return {'pid': p['pid'], 'ppid': p['ppid'], 'uid': sh.world.users.get(p['user'], (0,))[0], 'comm': short(p['cmd']), 'ucmd': short(p['cmd']), 'pcpu': p['cpu'], '%cpu': p['cpu'], 'c': int(min(99, p['cpu'])), 'pmem': p['mem'], '%mem': p['mem'], 'rss': p['rss'], 'vsz': p['vsz'],
+    return {'pid': p['pid'], 'ppid': p['ppid'], 'uid': sh.users.get(p['user'], (0,))[0], 'comm': short(p['cmd']), 'ucmd': short(p['cmd']), 'pcpu': p['cpu'], '%cpu': p['cpu'], 'c': int(min(99, p['cpu'])), 'pmem': p['mem'], '%mem': p['mem'], 'rss': p['rss'], 'vsz': p['vsz'],
             'stat': p['stat'], 's': p['stat'][:1], 'state': p['stat'][:1], 'tty': p['tty'], 'tt': p['tty'], 'time': clock(t), 'etimes': e, 'ni': 0, 'pri': 19, 'nlwp': 1, 'start': day(p['t'], now), 'lstart': stamp(p['t'], '%a %b %e %H:%M:%S %Y'),
             'etime': ('%d-' % (e // 86400) if e >= 86400 else '') + ('%02d:' % (e % 86400 // 3600) if e >= 3600 else '') + '%02d:%02d' % (e % 3600 // 60, e % 60), 'user': p['user'], 'uname': p['user'], 'ruser': p['user'], 'exe': p.get('exe', '-')}.get(name, p['cmd'])
 
@@ -610,7 +635,24 @@ def top(sh, args, io):
         from .apps import top as live
         sh.app = live(sh)
         return 0
-    io.out('\n'.join(top_page(sh, 200 if args[0] == 'top' else 30)) + '\n')
+    flags = options(args, 'nduUpowE')[0]
+    if not sh.tty and 'b' not in flags:                  # ssh host top: a real one needs a terminal
+        io.err('TERM environment variable not set.\n' if args[0] == 'top' else 'Error opening terminal: unknown.\n')
+        return 1
+    if args[0] == 'htop' or 'n' not in flags:
+        io.out('\n'.join(top_page(sh, 200 if args[0] == 'top' else 30)) + '\n')
+        return 0
+    if not str(flags['n']).isdigit() or flags['n'] == '0':
+        io.err("top: bad iterations argument '%s'\n" % str(flags['n'])[:40])
+        return 1
+    try:
+        wait = min(3600.0, abs(float(flags.get('d', 3))))
+    except ValueError:
+        io.err("top: bad delay interval '%s'\n" % str(flags['d'])[:40])
+        return 1
+    for i in range(min(int(flags['n']), 50)):        # the second page comes after the pause, like the real one
+        sh.delay += wait if i else .15
+        io.out('\n' * bool(i) + '\n'.join(top_page(sh, 200)) + '\n')
 
 
 @program('vmstat', 'iostat', 'mpstat', 'sar')
@@ -657,7 +699,7 @@ def pwdx(sh, args, io):
         p = sh.process(int(m[1]))
         if not p:
             io.err('%s: No such process\n' % name)
-        elif sh.uid not in (0, sh.world.users.get(p['user'], (0, '/'))[0]):
+        elif sh.uid not in (0, sh.users.get(p['user'], (0, '/'))[0]):
             io.err('%s: Permission denied\n' % name)
         else:
             io.out('%s: %s\n' % (name, works_in(sh, p, p['cmd'])))

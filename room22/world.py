@@ -15,7 +15,7 @@ from .furniture import furnish, groups
 from .living import log_text, make_proc
 from .machines import BASE, ROLES, TIMERS
 from .node import Node
-from .systems import packages
+from .systems import BUILT, COREUTILS, SIZES, packages
 
 PATH = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
 FLAGS = ('fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ss ht '
@@ -213,6 +213,12 @@ class World:
             self.folder('/lost+found', mode=0o700)
         self.folder('/tmp', mode=0o1777, mtime=int(time.time()) - 900)
         self.folder('/var/tmp', mode=0o1777)
+        if not self.box:                         # systemd makes these at every start
+            for name in ('.ICE-unix', '.Test-unix', '.X11-unix', '.XIM-unix', '.font-unix'):
+                self.folder('/tmp/' + name, mode=0o1777, mtime=int(self.boot) + 3)
+            for top in ('/tmp', '/var/tmp'):
+                for unit in ('systemd-logind', 'systemd-resolved') if s.name == 'Ubuntu' else ('systemd-logind',):
+                    self.folder('%s/systemd-private-%s-%s.service-%s' % (top, self.uuid.replace('-', ''), unit, ''.join(self.rng.choice('abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789') for _ in range(6))), mode=0o700, mtime=int(self.boot) + 4)
         self.folder('/var/spool/cron/crontabs' if s.family == 'debian' else '/var/spool/cron', mode=0o1730)
         for name in ('bin', 'sbin', 'lib', 'lib64') + (('lib32', 'libx32') if s.name == 'Ubuntu' else ()):
             self.link('/' + name, 'usr/' + name)
@@ -348,11 +354,33 @@ class World:
         from .commands import missing_on
         gone, release = missing_on(self), {'ubuntu20': 1743500000, 'ubuntu22': 1743900000, 'debian11': 1725100000, 'slim': 1725100000, 'rocky8': 1716500000}[self.system.id]
         for name, path in self.co.commands:
-            if name in gone:
+            if name in gone or name == 'lockr' and self.role != self.co.front:
                 continue
-            r = random.Random(self.system.id + path)
-            self.disk.add(path, Node('f', lambda p=path, n=(size := r.randrange(22408, 180000, 8)): elf(p, n), mode=0o4755 if name in ('sudo', 'su', 'passwd', 'mount', 'chsh') else 0o755,
-                                     size=size, mtime=release - r.randrange(400) * DAY, cmd=name))
+            r, build = random.Random(self.system.id + path), self.system.id
+            size, day = r.randrange(22408, 180000, 8), release - r.randrange(400) * DAY
+            size = SIZES.get(build, {}).get(name, size)
+            if name in COREUTILS:
+                day = BUILT[build] + r.randrange(8) * 7
+            # "lockr" is a copy of chattr that somebody left here (people.py)
+            self.disk.add(path, Node('f', lambda p='/usr/bin/chattr' if name == 'lockr' else path, n=size: elf(p, n), mode=0o4755 if name in ('sudo', 'su', 'passwd', 'mount', 'chsh') else 0o755, size=size, mtime=day, cmd=name))
+        if self.system.family == 'debian':
+            short = '.'.join(self.system.python.split('.')[:2])
+            for name, real in (('python3', '/usr/bin/python' + short), ('perl', '/usr/bin/perl' + self.system.perl)):
+                if '/usr/bin/' + name in self.disk.nodes:
+                    self.disk.add(real, self.disk.nodes['/usr/bin/' + name])
+            if '/usr/bin/python3' in self.disk.nodes:
+                self.disk.add('/usr/bin/python3', Node('l', 'python' + short, mtime=release - 90 * DAY))
+
+    def trail(self, home, who):
+        """The first user of a cloud machine: somebody works with it, and shows the way further in."""
+        notes, build = '/root/notes.txt' in self.disk.nodes, self.co.facts['build']['host']
+        lines = ['sudo apt update', 'sudo apt upgrade', 'df -h', 'sudo -i', 'htop', 'sudo systemctl status ssh', 'sudo tail -50 /var/log/%s' % self.system.auth_log]
+        lines += ['sudo cat /root/notes.txt'] if notes else []
+        lines += ['sudo ssh deploy@' + build] if self.role in ('files', 'gpu') else ['ping -c 3 ' + build] if self.role != 'build' else ['docker ps']
+        if home + '/.bash_history' not in self.disk.nodes:
+            self.file(home + '/.bash_history', '\n'.join(lines + ['sudo -i', 'exit', '']), mode=0o600, owner=who, tag='bait')
+        self.folder(home + '/.cache', mode=0o700, owner=who)
+        self.file(home + '/.cache/motd.legal-displayed', '', owner=who)
 
     def _homes(self):
         s = self.system
@@ -363,12 +391,13 @@ class World:
             for name, text in (('.bashrc', skel if who != 'root' else ROOT_BASHRC if s.name == 'Ubuntu' else BASHRC_RED if s.family == 'redhat' else DEBIAN_ROOT_BASHRC),
                                ('.profile' if s.family == 'debian' else '.bash_profile', PROFILE), ('.bash_logout', '# ~/.bash_logout: executed by bash(1) when login shell exits.\n')):
                 if home + '/' + name not in self.disk.nodes and not (who == 'root' and name == '.bash_logout' and s.family == 'debian'):
-                    self.file(home + '/' + name, text, owner=who)
+                    self.file(home + '/' + name, text, owner=who, size=self.usual_size(name, who == 'root'))
         if '/root/.ssh' not in self.disk.nodes and not self.box:
             self.folder('/root/.ssh', mode=0o700)
         for i, who in enumerate(self.people if not self.box else ()):        # people leave traces
             home = self.users[who][1]
             if who == s.first_user:
+                self.trail(home, who)
                 self.file(home + '/.sudo_as_admin_successful' if s.family == 'debian' else home + '/.lesshst', '', owner=who)
             if home + '/.ssh' not in self.disk.nodes and who != 'admin':
                 self.folder(home + '/.ssh', mode=0o700, owner=who)
@@ -377,7 +406,13 @@ class World:
                 self.folder(home + '/.cache', mode=0o700, owner=who)
                 self.file(home + '/.viminfo', '# This viminfo file was generated by Vim %s.\n# You may edit it if you\'re careful!\n\n# Viminfo version\n|1,4\n\n# Value of \'encoding\' when this file was written\n*encoding=utf-8\n' % s.vim, mode=0o600, owner=who)
         for name, text in (('.bashrc', skel), ('.profile' if s.family == 'debian' else '.bash_profile', PROFILE), ('.bash_logout', '# ~/.bash_logout\n')):
-            self.file('/etc/skel/' + name, text)
+            self.file('/etc/skel/' + name, text, size=self.usual_size(name))
+
+    def usual_size(self, name, root=False):
+        """These files are the same everywhere, and many people know how big they are."""
+        if self.system.family == 'redhat':
+            return {'.bashrc': 176 if root else 376, '.bash_profile': 176 if root else 141, '.bash_logout': 18}[name]
+        return {'.bashrc': (3106 if self.system.name == 'Ubuntu' else 571) if root else 3771 if self.system.name == 'Ubuntu' else 3526, '.profile': 161 if root else 807, '.bash_logout': 220}[name]
 
     def _processes(self, services, spec):
         r, out, self.ports, self.services = self.rng, [], [], {}
@@ -430,7 +465,7 @@ class World:
         if self.paths:
             log('nginx/access.log' if s.family == 'debian' else 'httpd/access_log', 'access')
         self.file('/var/log/dpkg.log' if s.family == 'debian' else '/var/log/dnf.log', ''.join('%s status installed %s:amd64 %s\n' % (time.strftime('%F %T', time.gmtime(self._old(20, 90))), n, v) for n, v in list(self.packages.items())[:14]))
-        for name, size in (('lastlog', 292292), ('wtmp', 48384), ('btmp', 384), ('faillog', 32064)):
+        for name, size in (('lastlog', 292292), ('wtmp', 48384), ('btmp', 384 * 2914 if self.role == self.co.front else 384), ('faillog', 32064)):
             self.file('/var/log/' + name, lambda n=size: '\0' * min(n, 65536), size=size, mode=0o660 if name == 'btmp' else 0o664, gid=43 if s.family == 'debian' else 22, mtime=int(time.time()) - 5000)
         for d in ('journal', 'apt', 'unattended-upgrades', 'installer') if s.family == 'debian' else ('journal', 'audit', 'samba', 'sssd', 'tuned', 'anaconda'):
             self.folder('/var/log/' + d)
