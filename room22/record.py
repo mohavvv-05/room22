@@ -13,7 +13,7 @@ from collections import deque
 ONE_CAST = 400 * 1024                # characters of one visit
 WAITING = 16 * 1024 * 1024           # bytes we keep when the storage program is slow
 QUIET = {'file', 'look', 'bait'}     # the same one is written only once per visit
-ONCE = {'key', 'unknown', 'gap', 'clue', 'inside', 'lock', 'service', 'firewall'}     # these too: a script says everything twice
+ONCE = {'key', 'unknown', 'gap', 'clue', 'inside', 'lock', 'service', 'firewall', 'small', 'empty'}     # these too: a script says everything twice
 MOST_QUIET, MOST = 300, 3000
 
 

@@ -4,9 +4,9 @@ An SSH and Telnet honeypot: a fake company with six servers. It lets attackers i
 
 ![The fake company: attackers enter a file server on port 22. Fake keys lead them on to a build server, a database, a web server and a company server.](docs/company.svg)
 
-SSH uses port 22. In [my portfolio](https://portfolio.mohamedbrhir.com/) every skill has a room, so this one is Room 22: the room only attackers enter.
+SSH uses port 22, Telnet uses port 23. In [my portfolio](https://portfolio.mohamedbrhir.com/) every skill has a room, so this one is Room 22: the room only attackers enter.
 
-**Status:** version 3.1. Room 22 has been open to the internet since 28 December 2026. The first real visitor came 12 seconds later.
+**Status:** version 3.2. Room 22 has been open to the internet since 28 December 2026. The first real visitor came 12 seconds later. The Telnet door opened one day after that.
 
 ## The ring: attackers against attackers
 
@@ -27,6 +27,7 @@ Most attackers are programs: they try server after server and leave in seconds. 
 - **The answers of a real Linux.** Almost 500 lines were typed in a real Linux first. Room 22 has to give the same answer, letter by letter, mistakes included.
 - **A real keyboard.** Arrows, Tab, Ctrl+R, `history`, `!!`. The programs that fill the screen work too: `nano`, `vi`, `top`, `less`, `man`, `mysql`, `python3`.
 - **Their own tools seem to work.** Room 22 looks inside the archive they upload, runs the scripts in its own fake shell, and lets the programs *look* alive: they show up in `ps` and `top`, use the processor, print their usual lines. The program file itself never runs.
+- **Very small programs give a real answer.** Some attackers send a program of a few hundred bytes that only says one word. No word means a trap, and they leave. Room 22 reads such a program instruction by instruction, with a small processor written in Python, and gives the right answer. The file is still never started, and when it calls its server, nobody is called.
 - **Their exams.** Some attackers test the server first: does `top` really take three seconds, is every size the same in `ls`, `stat` and `wc`, what is process number 1? Two of these exams, 29 and 22 questions, are automatic tests now.
 - **Long scripts run to the end.** "Wait eight minutes, then start the miner" is a usual trick. The fake shell has its own clock, so we see all stages at once.
 - **Big files.** Up to 64 MB for each file. The free space in `df`, in `sftp` and what they wrote always fit together.
@@ -90,7 +91,7 @@ Each command also gets a plain sentence and its MITRE ATT&CK technique. Attacker
 
 **A bell for your phone.** `room22-bell` can send one short message when a person comes in. It is off until you give it an address. It is the only part with a way to the internet, so it knows only a time and a visit number.
 
-**Telnet.** The second door is off until you open it. Behind it are the same machines and the same ring.
+**Telnet.** The second door is off until you open it with `room22 telnet on`. Behind it are the same machines and the same ring.
 
 **Tunnels.** Many attackers only want to go through a server, to send spam or to attack somebody else. Room 22 says yes, answers like a website or a mail server, and sends nothing anywhere.
 
@@ -163,7 +164,7 @@ I will not claim that nobody can tell. One thing is always different from a real
 | Built for this project | Used |
 |---|---|
 | The six machines: disks, logs, processes, network, database, containers | [AsyncSSH](https://github.com/ronf/asyncssh) for the SSH protocol and encryption (EPL-2.0 or GPL-2.0+) |
-| The shell, the commands, the keyboard and the screen programs | [MITRE ATT&CK](https://attack.mitre.org/) names and numbers |
+| The shell, the commands, the keyboard, the screen programs and the small processor | [MITRE ATT&CK](https://attack.mitre.org/) names and numbers |
 | Telnet, `sftp` and `scp` | systemd and Landlock |
 | The ring, and the tools that seem to run | [DB-IP](https://db-ip.com) for the countries on my website, not in this repository |
 | Recorder, storage, replay, explanations, families | [asciicast v2](https://docs.asciinema.org/manual/asciicast/v2/), an open format for recordings |

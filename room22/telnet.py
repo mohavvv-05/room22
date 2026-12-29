@@ -21,6 +21,7 @@ ECHO, AHEAD, TYPE, SIZE, SPEED, XDISPLAY, ENVIRON = 1, 3, 24, 31, 32, 35, 39
 # What the telnetd of Ubuntu asks for, in this order.
 HELLO = bytes([IAC, DO, TYPE, IAC, DO, SPEED, IAC, DO, XDISPLAY, IAC, DO, ENVIRON])
 LONGEST = 256                        # letters of a name or a password
+SHOWN = 200                          # bytes we write down of somebody who never got in
 WAIT = 60                            # seconds for the login, like telnetd
 
 
@@ -44,6 +45,7 @@ class Line:
         self.channel = Channel(self)
         self.known, self.term_size, self.half = {'peername': writer.get_extra_info('peername')}, (80, 24, 0, 0), b''
         self.ready, self.gone, self.resized, self.said = b'', False, None, set()
+        self.heard, self.first = 0, b''              # how much they sent, and how it began
 
     # --- like asyncssh ----------------------------------------------------
     def get_extra_info(self, name, default=None):
@@ -75,6 +77,9 @@ class Line:
                 data = b''
             if not data:
                 return b''
+            self.heard += len(data)
+            if len(self.first) < SHOWN:
+                self.first = (self.first + data)[:SHOWN]
             self.ready = self.keys(self.half + data)
         out, self.ready = self.ready[:n], self.ready[n:]
         return out
@@ -216,6 +221,8 @@ async def visitor(room, reader, writer):
         room.per_ip[ip] -= 1
         if room.per_ip[ip] <= 0:
             del room.per_ip[ip]
+        if not visit.user:                                   # a scanner, or somebody our door did not understand
+            visit.event('heard', bytes=line.heard, first=''.join(chr(c) if 32 <= c < 127 else '\\x%02x' % c for c in line.first))
         visit.finish(why)
         writer.close()
 

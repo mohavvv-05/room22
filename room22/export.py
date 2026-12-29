@@ -171,11 +171,23 @@ def abuse(folder, days=None, what=None, *_):
 KNOWN = re.compile(r'(^|\.)(github\.com|githubusercontent\.com|gitlab\.com|pastebin\.com|google\.com|googleapis\.com|ubuntu\.com|debian\.org|python\.org|pypi\.org|docker\.com|docker\.io|npmjs\.org|cloudflare\.com|microsoft\.com|ipinfo\.io|ifconfig\.me|icanhazip\.com|ipify\.org|example\.(com|org|net))$')
 
 
+LINK = re.compile(r'(?:[a-z]{2,6}://)?(?:[^\s/@]+@)?(?:[\w-]+(?:\.[\w-]+)+|\[[\da-f:]+\]|0x[\da-f]{8})(?::\d{1,5})?(?:[/?#]\S*)?', re.I)
+
+
+def tidy(value):
+    """0xC6120009 and 198.18.0.9 are the same server."""
+    return re.sub(r'(?<![\w.])0x([\da-f]{8})(?![\w.])', lambda m: '.'.join(str(b) for b in bytes.fromhex(m[1])), value, count=1, flags=re.I)
+
+
 def ioc_rows(all_events, own=(), now=None):
     """[(kind, value, how sure, first, last, addresses, note)]: files, links, pools, wallets and keys of attackers."""
     out = {}
 
     def add(e, kind, value, sure, note=''):
+        if kind in ('url', 'mining pool', 'chat server', 'server'):
+            if not LINK.fullmatch(value):                    # "-qt /tmp/x" is not a link, and "http://([^/]+" is a piece of a script
+                return
+            value = tidy(value)
         r = out.setdefault((kind, value), [sure, e['t'], e['t'], set(), note])
         r[0], r[1], r[2] = max(r[0], sure), min(r[1], e['t']), max(r[2], e['t'])
         r[3].add(e['ip'])
@@ -195,12 +207,16 @@ def ioc_rows(all_events, own=(), now=None):
             for name, sure in (('pools', 80), ('wallets', 85), ('chat', 60), ('links', 45)):
                 for value in e.get(name) or ():
                     add(e, {'pools': 'mining pool', 'wallets': 'wallet', 'chat': 'chat server', 'links': 'url'}[name], value, sure)
+        elif k == 'outward' and re.fullmatch(r'[\d.]+:\d+', e['target']) and e['tool'] in ('its own program', '/dev/tcp', '/dev/udp'):
+            add(e, 'server', e['target'], 75, 'its program calls this address')
         elif k == 'key':
             add(e, 'ssh key', e['print'], 80, 'sha256 of the public key, 128 bits')
     for (kind, value), (sure, first, last, ips, note) in out.items():
         host = re.sub(r':\d+$', '', value.split('://')[-1].split('/')[0].split('@')[-1])
-        if kind in ('url', 'mining pool', 'chat server'):
-            if KNOWN.search(host):
+        if kind in ('url', 'mining pool', 'chat server', 'server'):
+            if kind == 'chat server' and re.search(r'pool|xmr|monero', host, re.I):
+                sure, note = 20, 'a mining pool: often only a rival that the script wants to stop'
+            elif KNOWN.search(host):
                 sure, note = 10, 'a normal website: block the full link, never the site'
             elif re.fullmatch(r'[\d.]+', host):
                 note = 'an address: it can have a new owner soon'

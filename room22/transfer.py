@@ -62,6 +62,7 @@ class Drop:
         self.sums, self.start, self.facts = Sums(), time.time(), {}
         self.node, self.full, self.id = node, '', secrets.token_hex(5)
         self.whole = Whole(room.shelf)
+        self.asked = []                                      # sftp: what the other side asked, step by step
 
     def add(self, data):
         """Take a piece. False when it is more than we want."""
@@ -104,6 +105,8 @@ class Drop:
                     self.visit.event('clue', path=self.path[:200], **found)
             if facts['kind'] == 'ssh key' or 'authorized_keys' in self.path:
                 self.room.notice_keys(self.visit, self.sums.head[:SHOWN].decode('utf-8', 'surrogateescape'))
+        elif self.how in ('scp', 'sftp'):                    # a name without a file: later its own script finds nothing
+            self.visit.event('empty', how=self.how, path=self.path[:300], **({'asked': ' '.join(self.asked)} if self.asked else {}))
         return facts
 
     def fill(self, node):
@@ -195,7 +198,7 @@ class Sftp:
 
     def __init__(self, room, visit, sh):
         self.room, self.visit, self.sh = room, visit, sh
-        self.open, self.next = {}, 0
+        self.open, self.next, self.asked = {}, 0, []
 
     def attrs(self, node):
         return u32(15) + node.length(self.sh).to_bytes(8, 'big') + u32(node.uid) + u32(node.gid) + u32(KINDS[node.kind] | node.mode) + u32(int(node.mtime)) * 2
@@ -229,10 +232,14 @@ class Sftp:
             return b'\x02' + u32(3) + b''.join(s(a) + s(b) for a, b in EXTENSIONS)
         self.id = u32(r.int())
         work = getattr(self, ACTIONS.get(kind, 'nothing'))
+        if len(self.asked) < 30:
+            self.asked.append(ACTIONS.get(kind, 'do_%d' % kind)[3:])
         try:
             self.sh.steps = 0
             return work(r) or self.status(0)
         except DiskError as e:
+            if kind in (3, 6):                               # they wanted to bring or take a file
+                self.visit.event('empty', how='sftp', path=Reader(packet[5:]).text()[:300] if kind == 3 else '', why='we refused: %s' % e)
             return self.status(next((c for t, c in CODES.items() if t in str(e)), 4))
 
     def nothing(self, r):
@@ -254,7 +261,9 @@ class Sftp:
                 raise DiskError('Permission denied')
             new = Node('f', '', attrs.get('mode', 0o644) & 0o7777 if node is None else node.mode, sh.uid, sh.uid, time.time())
             sh.layer.put(path, new)
-            return self.handle(Drop(self.room, self.visit, path, 'sftp', new))
+            drop = Drop(self.room, self.visit, path, 'sftp', new)
+            drop.asked = self.asked
+            return self.handle(drop)
         full, node = self.look(name, bit=4)
         if node.kind == 'd':
             raise DiskError('Is a directory')
@@ -432,7 +441,8 @@ async def sftp(room, visit, sh, read, write):
     try:
         while True:
             n = int.from_bytes(await read(4), 'big')
-            if not 1 <= n <= 300 * 1024:
+            if not 1 <= n <= 300 * 1024:                     # a real one also hangs up here
+                visit.event('empty', how='sftp', path='', why='it sent a packet of %d bytes' % n)
                 return
             packet = await read(n)
             with sh.limit():
@@ -506,6 +516,7 @@ async def take(room, visit, sh, names, flags, read, write):
                     new = Node('f', '', mode, sh.uid, sh.uid, when or time.time())
                     sh.layer.put(path, new)
             except DiskError as e:
+                visit.event('empty', how='scp', path=path[:300], why='we refused: %s' % e)
                 await complain(write, '%s: %s' % (path, e))
                 code = 1
                 continue

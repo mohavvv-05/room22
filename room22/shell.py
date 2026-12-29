@@ -17,7 +17,7 @@ import re
 import signal
 import time
 
-from . import kits
+from . import kits, tiny
 from .living import load
 from .manners import RECENT, answer, missed
 from .node import DiskError, Node
@@ -943,7 +943,8 @@ class Shell:
             if why:
                 io.err(why)
                 return 126 if 'format' in why else 1
-            return start(self, path, args, io)
+            code = tiny.run(self, path, node, args, io)      # a very small one: we read what it does
+            return start(self, path, args, io) if code is None else code
         if '\0' in text[:200]:
             io.err('%s: %s: cannot execute binary file: Exec format error\n' % (self.prefix(), args[0]))
             return 126

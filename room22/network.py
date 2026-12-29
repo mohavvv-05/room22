@@ -160,7 +160,7 @@ def wget(sh, args, io):
 
 @program('curl')
 def curl(sh, args, io):
-    flags, rest = options(args, 'oAHdXuTmexbcFwK')
+    flags, rest = options(['-o' if a == '--output' else a for a in args], 'oAHdXuTmexbcFwK')
     if 'V' in flags or 'version' in flags:
         s = sh.world.system
         io.out('curl %s (x86_64-pc-linux-gnu) libcurl/%s %s zlib/1.2.11\nRelease-Date: 2020-01-08\nProtocols: dict file ftp ftps http https imap ldap pop3 rtsp scp sftp smb smtp telnet tftp\n' % (s.curl, s.curl, s.openssl.split(' ')[0] + '/' + s.openssl.split()[1]))
@@ -170,11 +170,12 @@ def curl(sh, args, io):
         return 2
     for url in rest[:5]:
         try:
-            status, server, node = ask_web(sh, url, 'curl', io if not {'o', 'O', 'remote-name', 'output'} & set(flags) else None)
+            status, server, node = ask_web(sh, url, 'curl', io if flags.get('o', flags.get('output', '-')) == '-' and not {'O', 'remote-name'} & set(flags) else None)
         except DiskError as e:
             io.err('' if 's' in flags and 'S' not in flags else 'curl: (7) %s\n' % e)
             return 7
-        out = flags.get('o') or (name_of(url) if 'O' in flags or 'remote-name' in flags else '')
+        out = flags.get('o') or flags.get('output') or (name_of(url) if 'O' in flags or 'remote-name' in flags else '')
+        out = '' if out in ('-', True) else str(out)         # "-o -" is the screen
         if 'T' in flags or 'd' in flags or 'F' in flags:
             sh.event('outward', tool='curl', target='%s <- %s' % (url[:120], str(flags.get('T') or flags.get('d') or flags.get('F'))[:80]))
         if status >= 400 and ('f' in flags or 'fail' in flags):
@@ -183,10 +184,12 @@ def curl(sh, args, io):
         head = 'HTTP/1.1 %d %s\nServer: %s\nDate: %s\nContent-Type: text/html\nContent-Length: %d\nConnection: keep-alive\n\n' % (status, {200: 'OK', 403: 'Forbidden', 404: 'Not Found'}[status], server if server in ('nginx', 'Apache', 'squid') else 'nginx', time.strftime('%a, %d %b %Y %H:%M:%S GMT', time.gmtime(sh.now())), node.length())
         if out:
             node.mtime, node.uid = sh.now(), sh.uid
-            sh.layer.put(sh.path(str(out)), node)
-            if 's' not in flags and 'silent' not in flags:
-                n = node.length()
-                io.err('  %% Total    %% Received %% Xferd  Average Speed   Time    Time     Time  Current\n                                 Dload  Upload   Total   Spent    Left  Speed\n100 %5s  100 %5s    0     0  %5s      0 --:--:-- --:--:-- --:--:-- %5s\n' % ((human(n),) * 4))
+            sh.layer.put(sh.path(out), node)
+        if 's' not in flags and 'silent' not in flags and 'I' not in flags and (out or not sh.live(io)):      # the counter hides only when the page itself goes to the screen
+            n = node.length()
+            io.err('  %% Total    %% Received %% Xferd  Average Speed   Time    Time     Time  Current\n                                 Dload  Upload   Total   Spent    Left  Speed\n100 %5s  100 %5s    0     0  %5s      0 --:--:-- --:--:-- --:--:-- %5s\n' % ((human(n),) * 4))
+        if out:
+            pass
         elif 'I' in flags:
             io.out(head)
         else:
@@ -195,12 +198,50 @@ def curl(sh, args, io):
             io.out(str(flags['w']).replace('%{http_code}', str(status)).replace('\\n', '\n'))
 
 
-@program('tftp', 'ftpget', 'ftp', 'lftp', on='debian redhat')
+@program('tftp', 'ftpget', on='debian redhat')
 def tftp(sh, args, io):
+    """The old ways to fetch a file, loved by attackers of small devices: they say nothing when it worked."""
+    ftp = args[0] == 'ftpget'
+    flags, rest = options(args, 'uPp' if ftp else 'lrbcm')
+    if flags.get('c') in ('get', 'put') and rest[1:]:        # tftp HOST -c get FILE LOCAL, the other tftp
+        flags = {'g' if flags['c'] == 'get' else 'p': True, 'r': rest[1], **({'l': rest[2]} if rest[2:] else {})}
+        rest = rest[:1]
+    far = str(rest[2] if rest[2:] else rest[1] if rest[1:] else '') if ftp else str(flags.get('r') or flags.get('l') or '')
+    near = str(rest[1] if rest[1:] else '') if ftp else str(flags.get('l') or posixpath.basename(far))
+    if not rest or not far or not ftp and not {'g', 'p'} & set(flags):
+        io.err('BusyBox v1.30.1 (Ubuntu 1:1.30.1-4ubuntu6.5) multi-call binary.\n\nUsage: %s\n' % ('ftpget [OPTIONS] HOST [LOCAL_FILE] REMOTE_FILE\n\nDownload a file via FTP' if ftp else 'tftp [OPTIONS] HOST [PORT]\n\nTransfer a file from/to tftp server'))
+        return 1
+    port = str(flags.get('P', '') if ftp else rest[1] if rest[1:] else '')
+    url = '%s://%s%s/%s' % ('ftp' if ftp else 'tftp', rest[0], ':' + port if port.isdigit() else '', far.lstrip('/'))
+    late = "ftpget: can't connect to remote host (%s): Connection timed out\n" % rest[0] if ftp else 'tftp: timeout\n'
+    if 'p' in flags and not ftp:                             # they take something away
+        sh.event('outward', tool='tftp', target='%s <- %s' % (url[:200], str(flags.get('l', ''))[:80]))
+        status = 0
+    elif sh.world.co.role_of(rest[0]) or rest[0] in ('localhost', '127.0.0.1', sh.world.host, sh.world.ip):
+        status = 0                                           # nobody in the company has such a server
+    else:
+        try:
+            status, _, node = ask_web(sh, url, args[0], io if near == '-' else None)
+        except DiskError:
+            status = 0
+    if status != 200:
+        sh.delay += 4
+        io.err(late)
+        return 1
+    if near == '-':
+        io.out(node.text())
+    else:
+        node.mtime, node.uid, node.mode = sh.now(), sh.uid, 0o644
+        sh.layer.put(sh.path(near), node)
+    return 0
+
+
+@program('ftp', 'lftp', on='debian redhat')
+def ftp(sh, args, io):
     words = ' '.join(args[1:])
     sh.event('url', url=words[:500], tool=args[0], name=words.split()[-1][:120] if words.split() else '')
     sh.delay += 4
-    io.err({'tftp': 'Transfer timed out.\n', 'ftpget': "ftpget: can't connect to remote host: Connection timed out\n"}.get(args[0], 'ftp: connect: Connection timed out\n'))
+    io.err('ftp: connect: Connection timed out\n')
     return 1
 
 

@@ -108,6 +108,9 @@ SAY = {
     'through': lambda e: 'sends %d bytes to %s, through our dead end (%s) %s' % (e['size'], e['to'], e['kind'], e['what']),
     'unknown': lambda e: 'asks for "%s", which we do not have' % e['name'], 'gap': lambda e: 'uses %s %s, and we only do as if' % (e['name'], e.get('how', '') if e.get('what') == 'option' else ''), 'limit': lambda e: 'comes to a limit: ' + e['why'],
     'lock': lambda e: '%s the user %s' % ('opens' if e.get('open') else 'locks', e['user']), 'user': lambda e: 'makes or removes a user: ' + ' '.join(str(v) for k, v in e.items() if k in ('op', 'user', 'name')), 'bug': lambda e: 'finds a mistake of ours: ' + e['what'],
+    'small': lambda e: 'its small program says %s, and %s' % ('"%s"' % e['said'].strip()[:80] if e['said'] else 'nothing', {'exit': 'ends with %s', 'signal': 'crashes (signal %s)', 'stays': 'goes on: %s'}[e['end']] % e['code']) + (' (%s)' % e['no'] if e.get('no') else ''),
+    'heard': lambda e: 'never got in, and sent %s' % ('%d bytes: %s' % (e['bytes'], e['first'][:200]) if e['bytes'] else 'nothing at all'),
+    'empty': lambda e: 'opens %s to send a file by %s, but %s' % (e['path'] or 'a connection', e['how'], e.get('why') or 'nothing comes'),
     'shared': lambda e: 'knows a password we only showed to %s' % e['first'], 'close': lambda e: 'is gone after %s s: %s' % (e['seconds'], e['why']),
 }
 

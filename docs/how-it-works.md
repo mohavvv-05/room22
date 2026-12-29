@@ -46,6 +46,7 @@ attacker ──> systemd ──> door.py ──> room.py ──> shell.py ──
 | `greet.py` | What a machine says after the login. |
 | `kits.py` | Looks inside an archive somebody uploaded, in memory, with limits. |
 | `tools.py` | Acts as if the programs they brought were running. |
+| `tiny.py` | Reads very small programs instruction by instruction and gives their real answer, without starting them. |
 
 **The room around it**
 
@@ -109,6 +110,9 @@ It never runs, but it looks as if it does. Room 22 looks at the name, the first 
 
 **Why not let it really run, in a strong cage?**
 The cage would protect this server, but not the rest of the world. These programs attack other people, and it would look as if I did it. So their scripts work in the fake shell, and their programs only pretend.
+
+**But some programs do answer. How, if nothing is started?**
+Programs up to 8 KB are read, not run. `tiny.py` is a processor written in Python: it takes one instruction, does the sum, and goes to the next. When the program wants something from the system, like "write this" or "open that file", Python answers from the fake world. "Connect to my server" is written down, and nobody is called. There is a limit for the instructions, the memory and the time. The tests compare it with a real processor: thousands of random sums, and every register must be the same.
 
 **What was the hardest bug?**
 The line `for x in (` made the reader loop for ever and fill the memory. One short line could stop everything. Random testing found it. Now the reader has a time limit too.

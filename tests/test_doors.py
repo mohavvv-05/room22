@@ -80,6 +80,12 @@ class Doors(unittest.TestCase):
             async with Caller(port) as c:                     # rubbish and half codes
                 c.w.write(bytes([255]) * 3 + bytes([255, 250, 24]) + os.urandom(3000) + b'\r\n' * 9 + bytes([255, 250]) + b'x' * 3000)
                 await asyncio.sleep(.5)
+            async with Caller(port) as c:                     # a scanner: says nothing, or something else
+                c.w.write(b'\x16\x03\x01GET /')
+                await asyncio.sleep(.3)
+            await asyncio.sleep(.3)
+            self.assertIn((8, '\\x16\\x03\\x01GET /'), [(e['bytes'], e['first']) for e in lab.events('heard')])
+            self.assertEqual(lab.events('bug'), [])
             self.assertTrue(all(e['client'] == 'telnet' for e in lab.events('knock')))
             self.assertGreaterEqual(len(lab.events('command')), 6)
         self.lab(work, telnet_port=-1)

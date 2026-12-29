@@ -49,6 +49,9 @@ class Sums:
 def can_run(node, name, system, shell='bash'):
     """The error a real server would print, or None when it would start."""
     facts, wrong_kind = node.sums or {}, '%s: %s: cannot execute binary file: Exec format error\n' % (shell, name)
+    if not facts and node.tag != 'elf' and isinstance(node.data, str):       # built here, with echo or printf
+        facts = describe(node.data[:4096].encode('utf-8', 'surrogateescape'))
+        facts = facts if facts['kind'] == 'program' else {}
     if not facts:                        # a fake download: only the name can tell
         odd = re.search(r'arm|aarch|mips|mpsl|ppc|powerpc|sh4|m68k|spc|sparc|arc\b|riscv', name.rsplit('/', 1)[-1], re.I)
         return wrong_kind if odd else None

@@ -44,7 +44,9 @@ case "$1" in
     cd /opt/room22 && PYTHONDONTWRITEBYTECODE=1 exec .venv/bin/python -m room22 "$@" --data /var/lib/private/room22 ;;
   telnet)
     case "$2" in
-      on)  systemctl stop room22.service; systemctl enable --now room22-telnet.socket 2>/dev/null; systemctl start room22.service ;;
+      on)  # both doors stop first: a knock on port 22 would start the program again, without Telnet
+           systemctl stop room22.socket room22.service; systemctl enable room22-telnet.socket 2>/dev/null
+           systemctl start room22-telnet.socket room22.socket && systemctl start room22.service ;;
       off) systemctl disable --now room22-telnet.socket 2>/dev/null; systemctl restart room22.service ;;
     esac
     echo "Telnet: $(systemctl is-active room22-telnet.socket)" ;;

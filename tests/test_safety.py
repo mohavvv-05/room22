@@ -19,6 +19,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import calendar, encodings.idna, fnmatch, hashlib, locale, _strptime     # noqa: E401,E402,F401  loaded before we start watching
 
 from bots import BOTS, script                                            # noqa: E402
+from programs import BUILT                                               # noqa: E402
 from helper import COMPANY, sit, worked                                          # noqa: E402
 from room22 import commands                                              # noqa: E402
 from room22.explain import explain                                       # noqa: E402
@@ -64,6 +65,8 @@ NEW = [                                          # the programs that came with v
     'ssh -o ProxyCommand="id" x', 'ssh root@127.0.0.1 id', 'scp /etc/shadow root@203.0.113.5:/tmp', 'rsync -a / 203.0.113.5::x', 'tar czf /tmp/x.tgz /etc && tar tzf /tmp/x.tgz | wc -l', 'tar xf /etc/passwd', 'unzip /etc/passwd', 'diff /etc/passwd /etc/group', 'jq . /etc/passwd', 'nmap 127.0.0.1',
     'tcpdump -c 2', 'strace id', 'gdb -p 1', 'crontab -l | sh', 'at now', 'screen -dmS x id', 'nohup id &', 'systemctl show ssh', 'systemctl cat ssh', 'journalctl -n 5', 'dmesg | tail -3', 'redis-cli config set dir /root', 'openssl passwd -1 x', 'ssh-keygen -y -f /root/.ssh/id_ed25519', 'nano /etc/passwd', 'top -bn1',
 ]
+
+SMALL = ["printf '%s' > /tmp/.s; chmod +x /tmp/.s; /tmp/.s; rm /tmp/.s" % ''.join('\\x%02x' % b for b in raw) for raw in BUILT.values()]      # programs that open files, call home and start a shell
 
 HEAVY = [
     'python3 -c "print(\'x\' * 10**12)"', 'python3 -c "print(9**9**9**9)"', 'python3 -c "[[0] * 9**9] * 9**9"', 'python3 -c "' + '(' * 3000 + '"', "perl -e 'print \"A\" x 999999999999'", 'tar cf /tmp/a /; tar cf /tmp/b / /tmp/a; tar cf /tmp/c / /tmp/a /tmp/b', 'watch -n 0 id', 'sha256sum /*/*/*',
@@ -146,7 +149,7 @@ for name in sorted(f[:-3] for f in os.listdir('room22') if f.endswith('.py') and
 
     def test_2_nothing_real_is_touched(self):
         global watching
-        lines = ESCAPES + NEW + HEAVY + [c for i, b in enumerate(BOTS) for c in script(b, i)] + [n + ' -a x /etc/passwd' for n in commands.COMMANDS]
+        lines = ESCAPES + NEW + HEAVY + SMALL + [c for i, b in enumerate(BOTS) for c in script(b, i)] + [n + ' -a x /etc/passwd' for n in commands.COMMANDS]
         real = {'passwd': open('/etc/passwd').read(), 'host': os.uname().nodename}
         watching = True                                      # first: does the watcher itself work?
         open('/etc/hostname').close()
@@ -157,7 +160,7 @@ for name in sorted(f[:-3] for f in os.listdir('room22') if f.endswith('.py') and
         for n, (user, role) in enumerate([('root', 'files'), ('deploy', 'web'), ('root', 'db'), ('deploy', 'corp'), ('root', 'build'), ('root', 'gpu')]):
             sh = shell(user, role)
             look(sh, 'date; ls -l /')                        # load what Python loads late
-            for line in lines if n < 2 else ESCAPES + NEW:
+            for line in lines if n < 2 else ESCAPES + NEW + SMALL:
                 watching = True
                 try:
                     text.append(look(shell(user, role), line, 'some input\n'))

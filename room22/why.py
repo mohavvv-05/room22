@@ -19,12 +19,13 @@ from .story import B, D, O, X, count, events, safe, told
 
 TAGS = {
     'auth-mismatch': 'the password was wrong', 'ring-conflict': 'another attacker was in the way', 'bot-timeout': 'its own clock ran out while we were still answering', 'probe-exit': 'only asked questions about the machine, then left',
-    'missing-command': 'the last thing it asked for does not exist here', 'upload-cut': 'its file was too big for us', 'our-limit': 'we ended it: a limit of Room 22', 'our-mistake': 'a mistake in Room 22', 'idle': 'said nothing any more',
+    'no-answer': 'its small test program got no good answer from us', 'missing-command': 'the last thing it asked for does not exist here', 'upload-cut': 'its file was too big for us', 'our-limit': 'we ended it: a limit of Room 22', 'our-mistake': 'a mistake in Room 22', 'idle': 'said nothing any more',
     'finished': 'did its whole list', 'left': 'a person who closed the door', 'just-knocked': 'never tried to log in', 'hung-up': 'the line went dead',
 }
 ASKS = re.compile(r'honeypot|cowrie|kippo|dionaea|__SSHB_\d|/proc/(1|self|thread-self)/(comm|exe|cgroup|status)\b|/\.dockerenv|systemd-detect-virt|\bTOPD?=', re.I)
 WORDS = re.compile(r'honeypot|cowrie|kippo|dionaea', re.I)
 DID = {'key', 'upload', 'run', 'tool', 'cron', 'password', 'install', 'rootkit', 'lock', 'user'}       # they came to stay
+OWN = re.compile(r'(/tmp|/var/tmp|/dev/shm|/run|/root/\.\w+|\.{1,2})/')      # a program they brought
 NO = {'changed': 'another attacker changed it', 'early': 'we let nobody in at the first try', 'strong': 'too strong: nobody here has it', 'other': 'this user has another password now', 'nobody': 'there is no such user'}
 
 
@@ -62,8 +63,16 @@ def judge(v, own, ends):
     cut = next((e for e in own if e['ev'] == 'upload' and e.get('cut')), None)
     if cut:
         return 'upload-cut', 'sure', '%s, after %d bytes' % (cut['name'], cut['size'])
-    if close.get('busy') or wait > 8 and not v['person'] and why != 'left':
-        return 'bot-timeout', 'sure' if close.get('busy') and wait > 4 else 'likely' if wait > 8 else 'guess', 'left %.0f s after it sent the last command%s' % (wait, ', and that one was still running' if close.get('busy') else '')
+    test = silent(own)
+    if test:
+        return test
+    if close.get('busy') and v['person']:
+        return 'left', 'likely', 'closed the line while "%s" was still open' % typed[-1]['text'].strip().split('\n')[0][:40] if typed else 'closed the line'
+    if close.get('busy'):
+        return 'bot-timeout', 'sure' if wait > 4 else 'guess', 'left %.0f s after it sent the last command, and that one was still running' % wait
+    if wait > 8 and not v['person'] and why != 'left':           # we had answered everything
+        stays = any(e['ev'] in DID for e in own)
+        return 'finished' if stays else 'bot-timeout', 'likely' if stays else 'guess', '%s, and %.0f s later it closed the line' % ('it did what it came for' if stays else 'it had all its answers', wait)
     same = ends[last_line(v)]
     gone = [e for e in after if e['ev'] in ('unknown', 'gap')]
     if gone and not any(e['ev'] in DID for e in after):
@@ -82,6 +91,18 @@ def judge(v, own, ends):
     if why == 'hung up' and wait < .3:
         return 'hung-up', 'guess', 'left %.1f s after the last command, before our answer could help it' % wait
     return 'finished', 'likely', 'nothing went wrong, and it closed the line itself'
+
+
+def silent(own):
+    """Some send a program of a few hundred bytes, only to see if it really runs. Did it get an answer?"""
+    ran = [e for e in own if e['ev'] == 'small']
+    if ran:
+        return ('no-answer', 'likely', '%s: %s' % (ran[-1]['path'], ran[-1]['no'])) if ran[-1].get('no') else None
+    started = {e.get('sha256') for e in own if e['ev'] == 'run'}         # before version 3.2 there was never an answer
+    tests = [e for e in own if e['ev'] == 'upload' and e.get('kind') == 'program' and e['size'] <= 4096 and e.get('arch') in ('x86', 'x86-64') and e['sha256'] in started]
+    if tests and all(e['size'] <= 4096 for e in own if e['ev'] == 'upload'):
+        return 'no-answer', 'likely' if len(tests) > 1 else 'guess', 'it started %s, and nothing came back' % ' and '.join('a program of %d bytes' % e['size'] for e in tests[:3])
+    return None
 
 
 def split(all_events):
@@ -124,6 +145,8 @@ def missing(all_events):
         kind = {'unknown': 'no such command', 'bug': 'our mistake', 'limit': 'a limit'}.get(e['ev']) or e['ev'] == 'gap' and {'option': 'option ignored', 'command': 'no such command'}.get(e.get('what'), 'only pretends')
         if not kind:
             continue
+        if kind == 'no such command' and OWN.match(e.get('name', '')):
+            kind = 'their own file'                          # it never arrived, or another attacker removed it
         name = e.get('name') or e.get('what') or e.get('why', '')
         if e['ev'] == 'bug':
             name = e['what']
@@ -137,7 +160,7 @@ def missing(all_events):
         row[2] = e.get('id', '')
     from .commands import COMMANDS
     now = lambda kind, name: kind == 'no such command' and name.split()[0].rsplit('/', 1)[-1] in COMMANDS
-    return sorted(((k, n, many, len(ips), id_, now(k, n)) for (k, n), (many, ips, id_) in seen.items()), key=lambda r: (r[5], -r[3], -r[2]))
+    return sorted(((k, n, many, len(ips), id_, now(k, n)) for (k, n), (many, ips, id_) in seen.items()), key=lambda r: (r[5], r[0] == 'their own file', -r[3], -r[2]))
 
 
 def gaps(folder, *_):
