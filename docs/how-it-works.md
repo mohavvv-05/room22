@@ -60,6 +60,7 @@ attacker ──> systemd ──> door.py ──> room.py ──> shell.py ──
 | `transfer.py` | `sftp` and `scp`, on the fake disk. |
 | `lock.py` | The program locks itself in. |
 | `record.py`, `vault.py` | One writes lines into the pipe, the other checks and stores them. |
+| `crowd.py` | Keeps one loud attacker from filling the log: new things are written down, repeats are counted. |
 | `explain.py`, `families.py`, `story.py` | Explain, group and show the visits. |
 | `why.py` | Why they left, and what they asked for that is missing. |
 | `export.py` | Gives the events to other programs: Cowrie format, a list for AbuseIPDB, and files, links and wallets for a block list. |

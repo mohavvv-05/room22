@@ -31,7 +31,7 @@ echo "1. Ways out"
 build probe
 sudo systemctl start $N-line.socket $N.socket || exit 1
 sudo systemctl start $N-vault.service 2>/dev/null &                # it makes the keys the door needs
-for _ in $(seq 40); do sudo test -e "/var/lib/private/$N/room22.toml" && break; sleep .25; done
+for _ in $(seq 160); do sudo test -e "/var/lib/private/$N/bell.toml" && break; sleep .25; done          # the last file it makes
 sudo systemctl start $N.service 2>/dev/null; wait
 sleep .5
 OUT=$(sudo journalctl -u $N.service -u $N-vault.service --no-pager -o cat --since "$START")

@@ -41,11 +41,25 @@ def lasted(v):
     return '%.0f s' % v['seconds'] if not v['open'] else 'still here' if time.time() - v['t'] < 3700 else 'cut off'
 
 
+def again(all_events):
+    """Loud addresses that only repeated themselves are counted, not written down (crowd.py)."""
+    rows = {}
+    for e in all_events:
+        if e['ev'] == 'repeat':
+            row = rows.setdefault((time.strftime('%d %b', time.gmtime(e['t'])), e['ip']), [0, 0])
+            row[0] += e['visits']
+            row[1] += e['in']
+    return rows
+
+
 def visits(folder, *_, only=None):
-    for v in [v for v in gather(events(folder)) if (v['commands'] or v['uploads']) and (only is None or v['person'] == only)][-40:]:
+    found = events(folder)
+    for v in [v for v in gather(found) if (v['commands'] or v['uploads']) and (only is None or v['person'] == only)][-40:]:
         first = v['commands'][0] if v['commands'] else 'sent a file: ' + str(v['uploads'][0]['name'])
         print('%s%s%s  %s  %-15s  %s  %12s  %10s  %s' % (B, v['id'], X, time.strftime('%d %b %H:%M', time.gmtime(v['t'])), v['ip'], WHO[v['person']],
                                                                    count(len(v['commands']), 'command'), lasted(v), safe(first).split('\n')[0][:60]))
+    for (day, ip), (n, inside) in list(again(found).items())[-10:] if only is None else ():
+        print('%s%s  %s came %s more and did nothing new (%d times inside). Only counted.%s' % (D, day, ip, count(n, 'time'), inside, X))
 
 
 def people(folder, *_):
@@ -57,7 +71,7 @@ def replay(folder, id_, speed=1):
         sys.exit('Give the ID of a visit. "visits" lists them.')
     found = glob.glob(os.path.join(folder, 'casts', '*', id_ + '.cast'))
     if not found:
-        sys.exit('No recording with this ID.')
+        sys.exit('No recording with this ID. Of a script that comes again and again, only the first 20 visits of a day are recorded.')
     with open(found[0], encoding='utf-8') as f:
         head, *frames = [json.loads(line) for line in f]
     card = head['room22']
@@ -116,6 +130,7 @@ SAY = {
     'small': lambda e: 'its small program says %s, and %s' % ('"%s"' % e['said'].strip()[:80] if e['said'] else 'nothing', {'exit': 'ends with %s', 'signal': 'crashes (signal %s)', 'stays': 'goes on: %s'}[e['end']] % e['code']) + (' (%s)' % e['no'] if e.get('no') else ''),
     'heard': lambda e: 'never got in, and sent %s' % ('%d bytes: %s' % (e['bytes'], e['first'][:200]) if e['bytes'] else 'nothing at all'),
     'empty': lambda e: 'opens %s to send a file by %s, but %s' % (e['path'] or 'a connection', e['how'], e.get('why') or 'nothing comes'),
+    'repeat': lambda e: '%s came %s more and did nothing new (%d times inside)' % (e['ip'], count(e['visits'], 'time'), e['in']), 'log-full': lambda e: 'THE LOG OF TODAY IS FULL. Nothing more is written down until midnight (UTC).',
     'shared': lambda e: 'knows a password we only showed to %s' % e['first'], 'close': lambda e: 'is gone after %s s: %s' % (e['seconds'], e['why']),
 }
 
@@ -145,6 +160,8 @@ def live(folder, id_=None, *_):
                 e = json.loads(line)
             except ValueError:
                 continue
+            if e['ev'] in ('repeat', 'log-full') and not id_:
+                print('%s %s%s%s' % (time.strftime('%H:%M:%S', time.gmtime(e['t'])), O if e['ev'] == 'log-full' else D, safe(told(e)), X), flush=True)
             if 'id' not in e or id_ and not e['id'].startswith(id_) or e['ev'] in quiet and not (e['ev'] == 'person' and e['yes']) or not id_ and e['ev'] == 'login' and not e['ok']:
                 continue
             color = {'command': C, 'login': B, 'threw': O, 'won': O, 'person': O, 'thrown': O}.get(e['ev'], D)
@@ -257,7 +274,7 @@ def report(folder, *_):
         for n in x['unknown']:
             unknown[n] = unknown.get(n, 0) + 1
     print('%sLast 7 days in Room 22%s' % (B, X))
-    for label, n in [('Connections', len(v)), ('Addresses', len({x['ip'] for x in v})), ('Password tries', sum(x['tries'] for x in v)),
+    for label, n in [('Connections', len(v)), ('Repeats, only counted', sum(e['visits'] for e in ev if e['ev'] == 'repeat')), ('Addresses', len({x['ip'] for x in v})), ('Password tries', sum(x['tries'] for x in v)),
                      ('Got in', sum(x['in'] for x in v)), ('Typed something', len(inside)), ('Commands recorded', sum(len(x['commands']) for x in v)),
                      ('Longest visit (s)', max([x['seconds'] for x in inside] or [0])), ('Took the bait', sum(bool(x['bait']) for x in v)),
                      ('Left a key', sum(bool(x['keys']) for x in v)), ('Tried to use us as a proxy', sum(bool(x['tunnels']) for x in v)),

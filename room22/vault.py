@@ -21,8 +21,12 @@ import hashlib
 import json
 import os
 import re
+import signal
+import sys
 import time
 import zlib
+
+from .crowd import Crowd
 
 LONGEST_LINE = 4 * 1024 * 1024
 BIGGEST_RING = 256 * 1024
@@ -31,14 +35,14 @@ IDS = re.compile(r'[0-9a-f]{10}')
 MAGIC, SCRAMBLE = b'ROOM22 SAMPLE 1\n', 0x5a
 SWAP = bytes(i ^ SCRAMBLE for i in range(256))
 
-LIMITS = {'events_per_day': 40 * 1024 * 1024, 'casts_per_day': 60 * 1024 * 1024, 'keep_days': 60,
+LIMITS = {'events_per_day': 80 * 1024 * 1024, 'casts_per_day': 60 * 1024 * 1024, 'keep_days': 60,
           'keep_samples': False, 'sample_size': 8 * 1024 * 1024, 'samples_per_day': 64 * 1024 * 1024, 'samples_total': 256 * 1024 * 1024}
 
 
 class Vault:
     def __init__(self, folder, settings=None):
         self.folder, self.set = folder, {k: (settings or {}).get(k, v) for k, v in LIMITS.items()}
-        self.day, self.file, self.coming, self.bad = None, None, {}, 0
+        self.day, self.file, self.coming, self.bad, self.crowd = None, None, {}, 0, None
         for name in ('casts', 'samples'):
             os.makedirs(os.path.join(folder, name), mode=0o750, exist_ok=True)
         self.rings = []
@@ -65,8 +69,16 @@ class Vault:
                 self.file.close()
             path = os.path.join(self.folder, 'events-%s.jsonl' % day)
             self.file = open(path, 'a', encoding='utf-8')
-            self.day, self.used, self.cast_used, self.sample_used, self.full = day, os.path.getsize(path), 0, 0, False
-            os.makedirs(os.path.join(self.folder, 'casts', day), mode=0o750, exist_ok=True)
+            casts = os.path.join(self.folder, 'casts', day)
+            os.makedirs(casts, mode=0o750, exist_ok=True)
+            self.day, self.used, self.sample_used, self.full = day, os.path.getsize(path), 0, False
+            self.cast_used = sum(e.stat().st_size for e in os.scandir(casts))        # not zero after a restart
+            old, self.crowd = self.crowd, Crowd(self.set['events_per_day'])
+            if self.used:
+                with open(path, encoding='utf-8', errors='replace') as f:
+                    self.crowd.load(f)
+            for e in old.sums(time.time(), True) if old else ():
+                self.write(e)
             self.tidy()
 
     def tidy(self):
@@ -84,7 +96,7 @@ class Vault:
 
     def write(self, data):
         self.today()
-        if self.used > self.set['events_per_day']:
+        if self.used > self.set['events_per_day'] * (1.05 if data['ev'] == 'repeat' else 1):       # a short count still fits
             if self.full:
                 return
             self.full, data = True, {'t': round(time.time(), 3), 'ev': 'log-full'}
@@ -98,7 +110,9 @@ class Vault:
             t = now                                          # the door does not decide what time it is
         if not KINDS.fullmatch(ev) or 'id' in data and not IDS.fullmatch(data['id']):
             raise ValueError('strange event')
-        self.write({'t': round(t, 3), 'ev': ev, **data})
+        self.today()
+        for e in self.crowd.take({'t': round(t, 3), 'ev': ev, **data}, self.used) + self.crowd.sums(now):
+            self.write(e)
         if ev == 'person' and data.get('yes') is True and 'id' in data:
             self.rings = self.rings[-19:] + [{'t': round(now, 3), 'id': data['id']}]
             self.replace('rings.json', self.rings)
@@ -120,6 +134,8 @@ class Vault:
         self.today()
         if not IDS.fullmatch(id) or not isinstance(frames, list):
             raise ValueError('strange recording')
+        if not self.crowd.cast(id, head, frames, self.set['casts_per_day']):
+            return
         text = json.dumps(head) + '\n' + ''.join(json.dumps(f) + '\n' for f in frames)
         if self.cast_used + len(text) > self.set['casts_per_day']:
             return
@@ -164,6 +180,12 @@ class Vault:
         if self.file:
             self.file.flush()
 
+    def close(self):
+        """The front door is gone. Write down what was only counted so far."""
+        for e in self.crowd.sums(time.time(), True) if self.crowd else ():
+            self.write(e)
+        self.flush()
+
 
 def unpack(path):
     """The original bytes of a sample. Only for "room22 sample SHA FILE"."""
@@ -180,7 +202,15 @@ def run(folder, settings, pipe):
     vault = Vault(folder, settings)
     vault.today()
     os.set_blocking(pipe, True)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))          # systemd stops us: the counts still go on the disk
     lock(folder)
+    try:
+        listen(vault, pipe)
+    finally:
+        vault.close()
+
+
+def listen(vault, pipe):
     left = b''
     while True:
         data = os.read(pipe, 1 << 20)

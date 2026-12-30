@@ -38,6 +38,11 @@ case "$1" in
     echo "Program:    $(systemctl is-active room22.service), memory $(memory room22.service)"
     echo "Storage:    $(systemctl is-active room22-vault.service), memory $(memory room22-vault.service)"
     echo "Telnet:     $(systemctl is-active room22-telnet.socket), bell: $(systemctl is-active room22-bell.timer)"
+    log=/var/lib/private/room22/events-$(date -u +%F).jsonl; size=$(stat -c %s "$log" 2>/dev/null || echo 0)
+    most=$(sed -nE 's/^events_per_day *= *([0-9]+).*/\1/p' /var/lib/private/room22/room22.toml 2>/dev/null); most=${most:-83886080}
+    note=""; [ $((size * 4)) -gt $((most * 3)) ] && note=", NEARLY FULL: from loud addresses only new things are written"
+    [ "$size" -gt "$most" ] && note=", FULL: nothing more is written until midnight UTC"
+    echo "Log today:  $((size / 1048576)) of $((most / 1048576)) MB$note, $(grep '"ev": "repeat"' "$log" 2>/dev/null | sed -nE 's/.*"visits": ([0-9]+).*/\1/p' | awk '{n += $1} END {print n + 0}') repeated visits only counted"
     echo "Recordings: $(du -sh /var/lib/private/room22 | cut -f1)" ;;
   visits|people|replay|timeline|families|report|uploads|company|sample|live|ring|cowrie|abuse|iocs|why|gaps)
     case "$1" in abuse|iocs|gaps) ROOM22_OWN=$(mine | tr '\n' ' '); export ROOM22_OWN ROOM22_LISTED="${ROOM22_MINE:-/var/lib/room22-mine}/listed" ;; esac

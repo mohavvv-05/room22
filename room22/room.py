@@ -42,7 +42,7 @@ DEFAULTS = {
     'tunnels': True,                         # say yes to tunnels, and answer ourselves: nothing leaves (tunnel.py)
     'keep_samples': False,                   # keep the files attackers bring (always: size and hashes)
     # for the storage program (vault.py)
-    'events_per_day': 40 << 20, 'casts_per_day': 60 << 20, 'keep_days': 60, 'sample_size': 8 << 20, 'samples_per_day': 64 << 20, 'samples_total': 256 << 20,
+    'events_per_day': 80 << 20, 'casts_per_day': 60 << 20, 'keep_days': 60, 'sample_size': 8 << 20, 'samples_per_day': 64 << 20, 'samples_total': 256 << 20,
 }
 COMMON = re.compile(r'pass|admin|root|user|test|qwer|asdf|zxc|abc|1234?|111|000|ubuntu|debian|linux|server|welcome|login|changeme|'
                     r'letmein|deploy|backup|oracle|guest|hello|love|secret|master|20[12]\d|p@ss|zaq', re.I)

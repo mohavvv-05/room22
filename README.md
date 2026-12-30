@@ -72,6 +72,8 @@ A random seed decides the names, addresses, passwords and hardware, so no two co
 
 **Marked passwords.** Every visitor reads different passwords in the fake files. When one of them comes back from another address, we know who passed it on.
 
+**Nobody can fill the log.** In one night a single Telnet program came 52,000 times, always with the same ten lines, and filled the log of the day. Nobody else was written down until midnight. Now every network has its own part of the log. After that, Room 22 writes down only visits that do something new, and counts the rest. The last quarter of the log is for quiet addresses.
+
 **Uploads are never started.** Normally Room 22 keeps only the hashes. With `keep_samples = true` the files stay too: packed, scrambled, without the right to run, and with a limit per file, per day and in total.
 
 Each command also gets a plain sentence and its MITRE ATT&CK technique. Attackers with the same habits become a family. Rules only, no AI.
@@ -149,7 +151,7 @@ attacker ──> systemd ──> front door ──────> pipe ──> sto
 `tests/probe.py` plays an attacker who already controls the program. It tries 67 ways out of the two rooms, and all of them are closed. While I built version 1 it found three real holes: the front door could be reset and used to call out, TCP Fast Open could do the same, and the program could talk to D-Bus.
 
 ```bash
-tests/run.sh       # 100 tests, about nine minutes
+tests/run.sh       # 109 tests, about nine minutes
 tests/escape.sh    # the ways out, needs sudo and systemd
 ```
 
