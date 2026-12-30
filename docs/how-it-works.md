@@ -26,6 +26,7 @@ attacker ──> systemd ──> door.py ──> room.py ──> shell.py ──
 | `node.py`, `disk.py` | A disk in memory. Each visitor writes on their own layer. |
 | `living.py` | What moves: load, memory, processes, logs. |
 | `containers.py`, `database.py`, `network.py`, `packages.py` | Docker, MariaDB, the local network, `apt` and `dnf`. |
+| `directory.py` | The company server: the user directory (LDAP) and the shares (Samba). |
 
 **The shell**
 

@@ -397,7 +397,7 @@ def enter(sh, account, password, socket):
     return "ERROR 1045 (28000): Access denied for user '%s'@'%s' (using password: %s)\n" % (account[:40], 'localhost' if socket else sh.world.host, 'YES' if password else 'NO')
 
 
-@program('mysql', 'mariadb', 'mysqldump', 'mysqladmin', on='files web db nowhere')
+@program('mysql', 'mariadb', 'mysqldump', 'mysqladmin', on='files web db gpu nowhere')
 def mysql(sh, args, io):
     flags, rest, given = {}, [], None
     i = 1

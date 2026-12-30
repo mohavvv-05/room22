@@ -38,6 +38,7 @@ def shape(command):
     s = re.sub(r'(?<=busybox )[a-z]{4,}', 'WORD', s)
     s = re.sub(r'((?:/var)?/tmp|/dev/shm)/\.?[\w$.]+', r'\1/NAME', s)
     s = re.sub(r'\b(?=\w*\d)(?=\w*[a-z])\w{7,}\b', 'NAME', s)
+    s = re.sub(r'(?:\\x[0-9a-f]{1,2}){3,}', 'HEX', s)       # a word of their own, written in hex: each address has another one
     s = re.sub(r'\d+', '0', s)
     return re.sub(r'\s+', ' ', s).strip()
 

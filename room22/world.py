@@ -374,7 +374,8 @@ class World:
     def trail(self, home, who):
         """The first user of a cloud machine: somebody works with it, and shows the way further in."""
         notes, build = '/root/notes.txt' in self.disk.nodes, self.co.facts['build']['host']
-        lines = ['sudo apt update', 'sudo apt upgrade', 'df -h', 'sudo -i', 'htop', 'sudo systemctl status ssh', 'sudo tail -50 /var/log/%s' % self.system.auth_log]
+        red = self.system.family == 'redhat'
+        lines = [*(['sudo dnf check-update', 'sudo dnf update'] if red else ['sudo apt update', 'sudo apt upgrade']), 'df -h', 'sudo -i', 'top' if red else 'htop', 'sudo systemctl status ' + ('sshd' if red else 'ssh'), 'sudo tail -50 /var/log/%s' % self.system.auth_log]
         lines += ['sudo cat /root/notes.txt'] if notes else []
         lines += ['sudo ssh deploy@' + build] if self.role in ('files', 'gpu') else ['ping -c 3 ' + build] if self.role != 'build' else ['docker ps']
         if home + '/.bash_history' not in self.disk.nodes:

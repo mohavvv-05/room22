@@ -191,7 +191,7 @@ def corp(w):
            f'corp-01   {w.ip}    shares, ldap, mail\n{w.co.facts["build"]["host"]}  {w.co.facts["build"]["ip"]}  docker, deployments\n\nThe safe is passwords.kdbx. {a} and {c} know the master password.\n')
     w.file('/root/anaconda-ks.cfg', '#version=RHEL8\ntext\nrepo --name="AppStream" --baseurl=file:///run/install/sources/mount-0000-cdrom/AppStream\n%packages\n@^minimal-environment\n%end\nlang en_US.UTF-8\ntimezone Etc/UTC --isUtc\n', mode=0o600)
     w.file('/home/deploy/.ssh/authorized_keys', w.co.public_key('build-deploy', 'deploy@' + w.co.facts['build']['host']) + '\n', mode=0o600, owner='deploy')
-    w.file('/root/.bash_history', 'smbstatus\ntestparm -s\nfirewall-cmd --list-all\ndnf check-update\nldapsearch -x -b dc=borealine,dc=internal uid=petra\nls /srv/shares/it\nexit\n', mode=0o600)
+    w.file('/root/.bash_history', 'smbstatus\ntestparm -s\nfirewall-cmd --list-all\ndnf check-update\nldapsearch -x -b dc=borealine,dc=internal uid=%s\nls /srv/shares/it\nexit\n' % w.co.people[3], mode=0o600)
     w.chatter = [('smbd', '  Allowed connection from {ip} ({ip})'), ('postfix/smtpd', 'connect from unknown[{ip}]'), ('NetworkManager', '<info>  [17{a}000.1{b}] dhcp4 ({b}): state changed'), ('chronyd', 'Selected source {ip}')]
     w.paths = [('GET / HTTP/1.1', 200), ('GET /favicon.ico HTTP/1.1', 404)]
 
@@ -305,7 +305,7 @@ ROLES = {
                services=[('mariadb.service', 'MariaDB 10.5.28 database server', [('mysql', '/usr/sbin/mariadbd', 21840112)], [('tcp', ALL, 3306)]),
                          ('exim4.service', 'LSB: exim Mail Transport Agent', [('Debian-+', '/usr/sbin/exim4 -bd -q30m', 5120)], [('tcp', ME, 25)]),
                          ('prometheus-mysqld-exporter.service', 'Prometheus exporter for MySQL server', [('prometh+', '/usr/bin/prometheus-mysqld-exporter', 14020)], [('tcp', ALL, 9104)])]),
-    'corp': dict(system=ROCKY8, fill=corp, busy=.12, flow=15000, main='smb', extra={'samba': '4.19.4-6.el8_10', 'httpd': '2.4.37-65.module+el8.10.0', 'postfix': '3.5.8-7.el8', '389-ds-base': '1.4.3.39-15.module+el8.10.0', 'openldap-clients': '2.4.46-20.el8_10', 'cockpit': '310.6-1.el8_10'},
+    'corp': dict(system=ROCKY8, fill=corp, busy=.12, flow=15000, main='smb', extra={'samba': '4.19.4-6.el8_10', 'httpd': '2.4.37-65.module+el8.10.0', 'postfix': '3.5.8-7.el8', '389-ds-base': '1.4.3.39-15.module+el8.10.0', 'openldap-clients': '2.4.46-20.el8_10', 'samba-common': '4.19.4-6.el8_10', 'samba-common-tools': '4.19.4-6.el8_10', 'cronie-anacron': '1.5.2-10.el8', 'crontabs': '1.11-17.20190603git.el8', 'cockpit': '310.6-1.el8_10'},
                  services=[('smb.service', 'Samba SMB Daemon', [('root', '/usr/sbin/smbd --foreground --no-process-group', 21440), ('root', '/usr/sbin/smbd --foreground --no-process-group', 9120)], [('tcp', ALL, 139), ('tcp', ALL, 445)]),
                            ('nmb.service', 'Samba NMB Daemon', [('root', '/usr/sbin/nmbd --foreground --no-process-group', 8120)], [('udp', ALL, 137)]),
                            ('dirsrv@borealine.service', '389 Directory Server borealine.', [('dirsrv', '/usr/sbin/ns-slapd -D /etc/dirsrv/slapd-borealine -i /run/dirsrv/slapd-borealine.pid', 98440)], [('tcp', ALL, 389), ('tcp', ALL, 636)]),
@@ -318,7 +318,7 @@ ROLES = {
                                                                                                 ('systemd+', '/opt/erlang/lib/erlang/erts-13.2.2.4/bin/beam.smp -W w -MBas ageffcbf', 151200), ('472', 'grafana server --homepath=/usr/share/grafana', 98120)], [('tcp', ALL, 8080), ('tcp', ALL, 5000), ('tcp', ALL, 3000), ('tcp', ME, 15672)]),
                                      ('gitlab-runner.service', 'GitLab Runner', [('root', '/usr/bin/gitlab-runner run --working-directory /home/gitlab-runner --config /etc/gitlab-runner/config.toml', 41880)], [])]),
     'gpu': dict(system=UBUNTU20, fill=gpu, busy=3.9, flow=310000, main='gate-vision', gpu=CARD, rival=True,
-                extra={'nvidia-driver-535': '535.183.01-0ubuntu0.20.04.1', 'nvidia-utils-535': '535.183.01-0ubuntu0.20.04.1', 'nvidia-compute-utils-535': '535.183.01-0ubuntu0.20.04.1', 'cuda-toolkit-12-2': '12.2.2-1', 'python3-venv': '3.8.2-0ubuntu2'},
+                extra={'nvidia-driver-535': '535.183.01-0ubuntu0.20.04.1', 'nvidia-utils-535': '535.183.01-0ubuntu0.20.04.1', 'nvidia-compute-utils-535': '535.183.01-0ubuntu0.20.04.1', 'cuda-toolkit-12-2': '12.2.2-1', 'python3-venv': '3.8.2-0ubuntu2', 'mariadb-client-10.3': '1:10.3.39-0ubuntu0.20.04.2', 'mysql-common': '5.8+1.0.5ubuntu2'},
                 services=UBUNTU + [('nvidia-persistenced.service', 'NVIDIA Persistence Daemon', [('nvidia-+', '/usr/bin/nvidia-persistenced --user nvidia-persistenced --no-persistence-mode --verbose', 1908)], []),
                                    ('gate-vision.service', 'Gate camera: number plates and containers', [('root', '/opt/gate-vision/venv/bin/python /opt/gate-vision/app.py', 3180244)], [])]),
     'box': dict(system=SLIM, fill=lambda w: None, busy=.3, flow=900, main='', extra={}, services=[]),

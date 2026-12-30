@@ -699,4 +699,4 @@ def wrapper(sh, args, io):
 
 
 from .living import hash_text                                # noqa: E402
-from . import archives, awk, containers, database, files, gpu, languages, network, own, packages, people, small, stubs, sums, system, texts   # noqa: E402,F401  (they add their commands)
+from . import archives, awk, containers, database, directory, files, gpu, languages, network, own, packages, people, small, stubs, sums, system, texts   # noqa: E402,F401  (they add their commands)

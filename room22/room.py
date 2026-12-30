@@ -324,8 +324,9 @@ class Session:
 
     def script(self):
         """The same long list of commands from another address is the same program, so the same gang."""
-        lines = {shape(x) for x in self.lines} if self.visit.person is not True and len(self.lines) >= 10 else ()
-        return 'script:' + hashlib.sha256('\n'.join(sorted(lines)).encode('utf-8', 'replace')).hexdigest()[:32] if len(lines) >= 10 else ''
+        lines = {shape(x) for x in self.lines} if self.visit.person is not True and len(self.lines) >= 9 else ()
+        long = sorted(x for x in lines if len(x) >= 30)              # everybody types "sh" or "enable", and not each time
+        return 'script:' + hashlib.sha256('\n'.join(long).encode('utf-8', 'replace')).hexdigest()[:32] if len(lines) >= 9 and len(long) >= 3 else ''
 
     def throw_out(self):
         """Another attacker killed this shell. The connection closes, like on a real server."""

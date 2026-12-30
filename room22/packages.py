@@ -240,9 +240,11 @@ def dnf(sh, args, io):
         io.out('usage: dnf [options] COMMAND\n')
 
 
-OWNER = {'/etc/ssh/sshd': 'openssh-server', '/etc/ssh/ssh_config': 'openssh-clients openssh-client', '/etc/ssh/': 'openssh-server', '/usr/sbin/sshd': 'openssh-server', '/usr/bin/ssh': 'openssh-clients openssh-client', '/usr/bin/scp': 'openssh-clients openssh-client', '/etc/pam.d': 'pam', '/etc/passwd': 'setup base-passwd', '/etc/group': 'setup base-passwd',
+OWNED = {'/etc/ssh/sshd': 'openssh-server', '/etc/ssh/ssh_config': 'openssh-clients openssh-client', '/etc/ssh/': 'openssh-server', '/usr/sbin/sshd': 'openssh-server', '/usr/bin/ssh': 'openssh-clients openssh-client', '/usr/bin/scp': 'openssh-clients openssh-client', '/etc/pam.d': 'pam', '/etc/passwd': 'setup base-passwd', '/etc/group': 'setup base-passwd',
          '/etc/yum.repos.d': 'rocky-release', '/usr/bin/ps': 'procps-ng procps', '/usr/bin/top': 'procps-ng procps', '/usr/bin/free': 'procps-ng procps', '/usr/sbin/ip': 'iproute iproute2', '/usr/bin/ss': 'iproute iproute2', '/usr/sbin/ss': 'iproute iproute2', '/usr/bin/su': 'util-linux', '/usr/bin/mount': 'util-linux mount',
-         '/usr/bin/find': 'findutils', '/usr/bin/xargs': 'findutils', '/usr/bin/awk': 'gawk mawk', '/usr/bin/passwd': 'passwd', '/usr/sbin/useradd': 'shadow-utils passwd', '/etc/login.defs': 'shadow-utils login', '/etc/crontab': 'crontabs cron', '/usr/bin/systemctl': 'systemd', '/etc/systemd': 'systemd', '/etc/logrotate': 'logrotate', '/etc/rsyslog': 'rsyslog'}
+         '/usr/bin/find': 'findutils', '/usr/bin/xargs': 'findutils', '/usr/bin/awk': 'gawk mawk', '/usr/bin/passwd': 'passwd', '/usr/sbin/useradd': 'shadow-utils passwd', '/etc/login.defs': 'shadow-utils login', '/etc/crontab': 'crontabs cron', '/usr/bin/systemctl': 'systemd', '/etc/systemd': 'systemd', '/etc/logrotate': 'logrotate', '/etc/rsyslog': 'rsyslog',
+         '/usr/bin/ldapsearch': 'openldap-clients', '/usr/bin/smbstatus': 'samba', '/usr/bin/testparm': 'samba-common-tools', '/etc/samba': 'samba-common', '/usr/sbin/anacron': 'cronie-anacron', '/etc/anacrontab': 'cronie-anacron', '/etc/cron.hourly/0anacron': 'cronie-anacron',
+         '/usr/bin/mysql': 'mariadb-client-10.3 mariadb-client-10.5', '/usr/bin/mariadb': 'mariadb-client-10.3 mariadb-client-10.5', '/usr/bin/nvidia-smi': 'nvidia-utils-535'}
 
 
 def arch(name):
@@ -252,7 +254,7 @@ def arch(name):
 def home(now, path):
     """The package a file belongs to."""
     base = path.rsplit('/', 1)[-1]
-    known = next((p for start, names in OWNER.items() if path.startswith(start) for p in names.split() if p in now), None)
+    known = next((p for start, names in OWNED.items() if path.startswith(start) for p in names.split() if p in now), None)
     return known or next((p for p in now if p.split('-')[0] == base), 'coreutils' if 'coreutils' in now else next(iter(now)))
 
 
@@ -269,6 +271,7 @@ def rpm(sh, args, io):
     if 'a' in flags:
         io.out(''.join('%s-%s.%s\n' % (*x, arch(x[0])) for x in now.items() if not names or any(re.fullmatch(re.escape(n).replace(r'\*', '.*'), x[0]) for n in names)))
         return 0
+    missing = 0
     for n in names:
         if 'f' in flags:
             pack = home(now, sh.path(n)) if sh.layer.get(n, sh.cwd) else None
@@ -277,7 +280,8 @@ def rpm(sh, args, io):
             io.out('%s-%s.%s\n' % (n, now[n], arch(n)) if 'i' not in flags else 'Name        : %s\nVersion     : %s\nArchitecture: x86_64\nGroup       : Unspecified\nVendor      : Rocky Enterprise Software Foundation\n' % (n, now[n].split('-')[0]))
         else:
             io.out('package %s is not installed\n' % n[:60])
-            return 1
+            missing = 1
+    return missing
 
 
 @program('pip3', 'pip', on='nowhere')

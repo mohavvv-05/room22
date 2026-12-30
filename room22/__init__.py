@@ -1,2 +1,2 @@
 """Room 22: an SSH and Telnet honeypot that never runs anything a visitor types."""
-__version__ = '3.2.2'
+__version__ = '3.2.3'
