@@ -54,7 +54,8 @@ attacker ──> systemd ──> door.py ──> room.py ──> shell.py ──
 | File | Its job in one sentence |
 |---|---|
 | `door.py` | The SSH server: who gets in, and what is refused. |
-| `telnet.py` | The second door. Makes a Telnet visit look like an SSH visit, so everything behind it is the same. |
+| `telnet.py` | The second door. Makes a Telnet visit look like an SSH visit for the rest of the program. |
+| `router.py` | What is behind the second door: the command line of a router, and a tiny Linux (BusyBox) below it. It has its own disk and knows none of the servers. |
 | `tunnel.py` | The other end of every tunnel: a website and a mail server that do not exist. |
 | `ring.py` | What attackers leave for each other, who removed what, and who holds the server. |
 | `room.py` | One visit from the first key to the last. |
@@ -62,6 +63,7 @@ attacker ──> systemd ──> door.py ──> room.py ──> shell.py ──
 | `lock.py` | The program locks itself in. |
 | `record.py`, `vault.py` | One writes lines into the pipe, the other checks and stores them. |
 | `crowd.py` | Keeps one loud attacker from filling the log: new things are written down, repeats are counted. |
+| `log.py` | Reads the log line by line, so the commands also answer after a night with 350,000 lines. |
 | `explain.py`, `families.py`, `story.py` | Explain, group and show the visits. |
 | `why.py` | Why they left, and what they asked for that is missing. |
 | `export.py` | Gives the events to other programs: Cowrie format, a list for AbuseIPDB, and files, links and wallets for a block list. |

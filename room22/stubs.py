@@ -43,6 +43,9 @@ def runner(sh, args, io):
         taken.append(a)
         if a == '--':
             break
+        if args[0] == 'choom' and a == '-n' and not rest:
+            io.err("choom: option requires an argument -- 'n'\nTry 'choom --help' for more information.\n")
+            return 1
         if a[:2] != '--' and a[-1] in letters and rest or args[0] == 'choom' and a == '-n':
             taken.append(rest.pop(0))
             if args[0] == 'runuser' and a == '-c':

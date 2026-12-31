@@ -26,7 +26,7 @@ def entries(co):
     for i, who in enumerate(co.people):
         team, title = WORK[i % len(WORK)]
         teams.setdefault(team, []).append(who)
-        last = SURNAMES[hashlib.md5((co.seed + who).encode(), usedforsecurity=False).digest()[0] % len(SURNAMES)]
+        last = SURNAMES[hashlib.md5((co.seed + who).encode('utf-8', 'replace'), usedforsecurity=False).digest()[0] % len(SURNAMES)]
         people.append(('uid=%s,ou=people,%s' % (who, BASE), [('objectClass', c) for c in ('top', 'person', 'organizationalPerson', 'inetOrgPerson', 'posixAccount')] + [
             ('uid', who), ('cn', '%s %s' % (who.title(), last)), ('sn', last), ('givenName', who.title()), ('mail', '%s@%s' % (who, DOMAIN)), ('title', title), ('departmentNumber', team),
             ('uidNumber', str(5001 + i)), ('gidNumber', str(6000 + ('finance', 'hr', 'it').index(team))), ('homeDirectory', '/home/' + who), ('loginShell', '/bin/bash')]))

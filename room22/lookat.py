@@ -59,6 +59,8 @@ def can_run(node, name, system, shell='bash'):
         return wrong_kind
     if facts['arch'] == 'x86' and not facts['static']:
         return '%s: %s: No such file or directory\n' % (shell, name)        # the 32-bit loader is missing
+    if system.glibc is None and not facts['static']:                          # a small device has another C library
+        return '%s: %s: not found\n' % (shell, name)
     need = facts.get('needs')
     if need and not facts['static'] and tuple(need) > system.glibc:
         return "%s: /lib/x86_64-linux-gnu/libc.so.6: version `GLIBC_%d.%d' not found (required by %s)\n" % (name, *need, name)

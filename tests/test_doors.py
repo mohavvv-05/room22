@@ -28,9 +28,9 @@ class Caller:
     async def __aexit__(self, *_):
         self.w.close()
 
-    async def until(self, words, most=8):
+    async def until(self, *words, most=8):
         start = len(self.all)
-        while words not in self.all[start:]:
+        while not any(w in self.all[start:] for w in words):
             data = await asyncio.wait_for(self.r.read(4096), most)
             if not data:
                 break
@@ -40,9 +40,9 @@ class Caller:
             self.all += data
         return self.all[start:].decode('latin-1')
 
-    async def say(self, text, until):
+    async def say(self, text, *until):
         self.w.write(text.encode() + b'\r\n')
-        return await self.until(until.encode())
+        return await self.until(*[u.encode() for u in until])
 
 
 class Doors(unittest.TestCase):
@@ -62,12 +62,16 @@ class Doors(unittest.TestCase):
                     self.assertIn('login: ', await c.until(b'login: '))
                     for _ in range(3):
                         self.assertNotIn('123456', await c.say('root', 'Password: '))
-                        out = await c.say('123456', ': ' if not n else '# ')
+                        out = await c.say('123456', 'login: ', '>')
                         if 'incorrect' not in out:
                             break
-                    if '# ' not in out:
-                        out += await c.until(b'# ')
-                    self.assertIn('Welcome to Ubuntu', out)
+                    if '>' not in out:
+                        out += await c.until(b'>')
+                    self.assertIn('Authorized staff only', out)
+                    self.assertIn('Invalid input', await c.say('start', '>'))
+                    await c.say('enable', '#')
+                    self.assertIn('GigabitEthernet0/0', await c.say('show ip interface brief', '#'))
+                    await c.say('sh', '# ')
                     out = await c.say('/bin/busybox ECCHI', '# ')
                     self.assertIn('ECCHI: applet not found', out)
                     self.assertIn('uid=0(root)', await c.say('id', '# '))
@@ -75,8 +79,9 @@ class Doors(unittest.TestCase):
                         await c.say('mkdir -p /tmp/t; echo "#!/bin/sh" > /tmp/t/bot.sh; chmod +x /tmp/t/bot.sh', '# ')
                     else:
                         self.assertIn('bot.sh', await c.say('ls /tmp/t', '# '))
+                    await c.say('exit', '#')                  # back on the router
                     c.w.write(b'exit\r\n')
-                    await c.until(b'logout')
+                    self.assertEqual(await c.until(b'nothing more'), 'exit\r\n')
             async with Caller(port) as c:                     # rubbish and half codes
                 c.w.write(bytes([255]) * 3 + bytes([255, 250, 24]) + os.urandom(3000) + b'\r\n' * 9 + bytes([255, 250]) + b'x' * 3000)
                 await asyncio.sleep(.5)

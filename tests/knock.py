@@ -9,7 +9,7 @@ import asyncssh
 async def telnet(port):
     """The second door. The password is known from the first visit."""
     r, w = await asyncio.open_connection('127.0.0.1', port)
-    for wait, say in ((b'login: ', b'root\r\n'), (b'Password: ', b'123456\r\n'), (b'# ', b'echo $((6*7))$((1+1))\r\n'), (b'422', b'exit\r\n')):
+    for wait, say in ((b'login: ', b'root\r\n'), (b'Password: ', b'123456\r\n'), (b'>', b'sh\r\n'), (b'# ', b'echo $((6*7))$((1+1))\r\n'), (b'422', b'exit\r\n')):
         await asyncio.wait_for(r.readuntil(wait), 10)
         w.write(say)
     print('Inside by Telnet too')

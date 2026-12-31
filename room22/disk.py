@@ -30,6 +30,7 @@ class Disk:
         self.nodes = {'/': Node('d')}
         self.names = {'/': set()}
         self.inside = {}                 # folder -> how many folders are in it, when somebody asked
+        self.open = None                 # the only folders where one may write, on a small device
 
     def add(self, path, node):
         parent, name = posixpath.split(path)
@@ -185,6 +186,13 @@ class Layer:
         if 'i' in has or 'a' in has and not append or 'i' in above and (gone or self.raw(path) is None) or 'a' in above and gone:
             raise DiskError('Operation not permitted')
 
+    def closed(self, path):
+        """Most of a router is a picture that nobody can change."""
+        if self.disk.open and not path.startswith(self.disk.open):
+            raise DiskError('Read-only file system')
+
+    config = None                        # the settings of a router, when this visitor changed them (router.py)
+
     def _room(self):
         if self.purse.nodes >= MAX_NODES:
             raise DiskError('Disk quota exceeded')           # not "disk full": df shows how much is free
@@ -204,6 +212,7 @@ class Layer:
             raise DiskError('No such file or directory')
         if parent.kind != 'd':
             raise DiskError('Not a directory')
+        self.closed(path)
         if self.locks:
             old = self.raw(path)
             self.unlocked(path, old is not None and isinstance(node.data, str) and isinstance(old.data, str) and node.data.startswith(old.data))
@@ -259,6 +268,7 @@ class Layer:
         self.put(path, node)
 
     def change(self, path, **what):
+        self.closed(path)
         if self.locks:
             self.unlocked(path)
         node = self.raw(path).copy()
@@ -270,6 +280,7 @@ class Layer:
     def remove(self, path):
         if path == '/':
             raise DiskError('Operation not permitted')
+        self.closed(path)
         if self.locks:
             self.unlocked(path, gone=True)
         for name in self.list(path):
@@ -307,7 +318,7 @@ class Guest:
         self.touched = time.time()
         name = world.role if not world.box else world.box['name']
         if name not in self.layers:
-            layer = self.layers[name] = Layer(world.disk, self.purse, self.ring if not world.box else None, self, world.role)
+            layer = self.layers[name] = Layer(world.disk, self.purse, self.ring if not world.box or world.role == 'router' else None, self, world.role)
             layer.users, layer.mem_kb = world.users, world.mem_kb
         return self.layers[name]
 

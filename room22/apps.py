@@ -492,9 +492,11 @@ def python(sh):
 def inner(sh, name='bash', user=None, login=False):
     """A shell inside the shell."""
     from .shell import Shell
-    new = Shell(sh.world, sh.layer, user or sh.user, sh.event, sh.tty, (sh.visitor, sh.visitor_port), sh.guest, sh.chain + ([sh.row(sh.current, sh.doing)] if sh.current != sh.pid else []))
+    new = getattr(sh.world, 'shell', Shell)(sh.world, sh.layer, user or sh.user, sh.event, sh.tty, (sh.visitor, sh.visitor_port), sh.guest, sh.chain + ([sh.row(sh.current, sh.doing)] if sh.current != sh.pid else []))
     new.width, new.height, new.quiet = sh.width, sh.height, True
     new.name = '-bash' if login else posixpath.basename(name)
+    if sh.world.system.family == 'busybox':
+        new.name = 'sh'
     if not login:
         new.cwd = sh.cwd
         new.vars['OLDPWD'] = sh.vars.get('OLDPWD', '')

@@ -155,7 +155,7 @@ def ls(sh, args, io):
             links = n.links if n.kind != 'd' else 2 + sh.layer.folders(path) if not path.startswith('/proc') else 9
             rows.append((mode_text(n) + ('.' if sh.world.system.family == 'redhat' else ''), str(links), str(n.uid) if 'n' in flags else owner.get(n.uid, str(n.uid)), (str(n.gid) if 'n' in flags else group.get(n.gid, str(n.gid))) + (' ' + label_of(sh, path) if 'Z' in flags else ''),
                          '%d, %3d' % device(path) if n.kind in 'cb' else size(n), stamp, front(x), label(x) + (' -> ' + n.text(sh) if n.kind == 'l' else '')))
-        w = [max([len(r[i]) for r in rows] or [0]) for i in range(5)]
+        w = [max([len(r[i]) for r in rows] or [0]) for i in range(5)] if sh.world.role != 'router' else [10, 4, 8, 8, 9]       # BusyBox always takes the same room
         for r in rows:
             io.out(r[6] + ' '.join([r[0], r[1].rjust(w[1])] + ([r[2].ljust(w[2])] if 'g' not in flags else []) + ([r[3].ljust(w[3])] if 'o' not in flags and 'G' not in flags else []) + [r[4].rjust(w[4]), r[5], r[7]]) + '\n')
 

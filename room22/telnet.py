@@ -2,8 +2,8 @@
 
 Telnet is older than SSH and sends everything open and readable. Nobody
 should use it, but many cameras, routers and other small devices still do,
-and a whole class of attackers looks only for that. Behind this door is the
-same room: the same machine, the same shell, the same ring.
+and a whole class of attackers looks only for that. So behind this door
+stands such a device: the router of a small branch office (router.py).
 
 This file makes a Telnet connection look like an SSH one to room.py, so the
 rest of the code does not have to know the difference.
@@ -18,8 +18,8 @@ from .room import enter
 
 IAC, DONT, DO, WONT, WILL, SB, SE = 255, 254, 253, 252, 251, 250, 240
 ECHO, AHEAD, TYPE, SIZE, SPEED, XDISPLAY, ENVIRON = 1, 3, 24, 31, 32, 35, 39
-# What the telnetd of Ubuntu asks for, in this order.
-HELLO = bytes([IAC, DO, TYPE, IAC, DO, SPEED, IAC, DO, XDISPLAY, IAC, DO, ENVIRON])
+# What the telnetd of BusyBox asks for, in this order.
+HELLO = bytes([IAC, DO, ECHO, IAC, DO, SIZE, IAC, WILL, ECHO, IAC, WILL, AHEAD])
 LONGEST = 256                        # letters of a name or a password
 SHOWN = 200                          # bytes we write down of somebody who never got in
 WAIT = 60                            # seconds for the login, like telnetd
@@ -167,9 +167,9 @@ class Line:
 
 
 async def login(room, line, visit):
-    """"login:" and "Password:", three times, like the login program of Ubuntu."""
-    s, host = room.front.system, room.front.host
-    line.write(('%s\r\n' % (s.pretty if s.name == 'Ubuntu' else 'Debian GNU/Linux 11')).encode())
+    """"login:" and "Password:", three times, like the login program of BusyBox."""
+    host = room.router.host
+    line.write(b'\r\n')
     for n in range(3):
         user = await line.ask(b'%s login: ' % host.encode())
         if user == '':
@@ -177,17 +177,16 @@ async def login(room, line, visit):
         password = await line.ask(b'Password: ', True) if user is not None else None
         if password is None:
             return False
-        no = room.why_not(visit.ip, user, password)
+        no = room.why_not_router(visit.ip, user, password)
         good = not no
         visit.tries += 1
         visit.event('login', user=user[:64], password=password[:128], ok=good, by='telnet', **({'no': no} if no else {}))
         room.passed_on(visit, user, password)
-        room.remember_login(visit.ip, user, 'password', good)
         if good:
             visit.user, visit.password = user[:64], password[:128]
             return True
         await asyncio.sleep(2.2)
-        line.write(b'\r\nLogin incorrect\r\n')
+        line.write(b'Login incorrect\r\n')
     return False
 
 
@@ -195,7 +194,7 @@ async def visitor(room, reader, writer):
     """Somebody comes in through this door."""
     line = Line(reader, writer)
     ip = (line.known['peername'] or ('?', 0))[0].replace('::ffff:', '')
-    if room.is_full(ip):
+    if room.is_full(ip, 'router'):
         line.abort()
         return
     room.inside += 1
@@ -207,7 +206,6 @@ async def visitor(room, reader, writer):
     try:
         visit.event('knock', client='telnet', hassh=None)
         writer.write(HELLO)
-        writer.write(bytes([IAC, WILL, AHEAD, IAC, DO, SIZE, IAC, WILL, ECHO]))
         if await asyncio.wait_for(login(room, line, visit), WAIT):
             await enter(room, line)
     except (TimeoutError, ConnectionError, asyncssh.TerminalSizeChanged):

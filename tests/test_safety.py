@@ -33,7 +33,7 @@ ROLES = ('files', 'web', 'db', 'corp', 'build', 'gpu')
 FINE = (Incomplete, ShellSyntax, SessionOver, Leave, HangUp)
 # These may touch the real machine: they are the SSH door, the storage, the
 # lock and the reports. Everything else is only the fake world.
-REAL = {'__init__', '__main__', 'door', 'record', 'vault', 'lock', 'story', 'room', 'telnet', 'tunnel', 'export', 'bell', 'why'}
+REAL = {'__init__', '__main__', 'door', 'record', 'vault', 'lock', 'story', 'log', 'room', 'telnet', 'tunnel', 'export', 'bell', 'why'}
 
 touched, watching = [], False
 
@@ -157,7 +157,7 @@ for name in sorted(f[:-3] for f in os.listdir('room22') if f.endswith('.py') and
         self.assertEqual([t[0] for t in touched], ['open'])
         touched.clear()
         text = []
-        for n, (user, role) in enumerate([('root', 'files'), ('deploy', 'web'), ('root', 'db'), ('deploy', 'corp'), ('root', 'build'), ('root', 'gpu')]):
+        for n, (user, role) in enumerate([('root', 'files'), ('deploy', 'web'), ('root', 'db'), ('deploy', 'corp'), ('root', 'build'), ('root', 'gpu'), ('root', 'router')]):
             sh = shell(user, role)
             look(sh, 'date; ls -l /')                        # load what Python loads late
             for line in lines if n < 2 else ESCAPES + NEW + SMALL:

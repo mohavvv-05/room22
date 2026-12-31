@@ -15,26 +15,25 @@ import time
 
 from .explain import explain
 from .families import visits as gather
-from .story import events
-from .why import split
+from .log import events, every
 
 
 def cowrie_lines(all_events, sensor='room22'):
     """Every event of ours as one or more events of Cowrie."""
-    visit = {}
+    telnet = set()
     for e in all_events:
         k = e['ev']
         if 'id' not in e or 'ip' not in e:
             continue
-        v = visit.setdefault(e['id'], {'by': 'ssh', 'new': True})
         base = {'timestamp': time.strftime('%Y-%m-%dT%H:%M:%S', time.gmtime(e['t'])) + '.%06dZ' % (e['t'] % 1 * 1e6), 'session': e['id'], 'src_ip': e['ip'], 'sensor': sensor}
 
         def say(name, message, **data):
-            return {'eventid': 'cowrie.' + name, **data, 'message': message, 'protocol': v['by'], **base}
+            return {'eventid': 'cowrie.' + name, **data, 'message': message, 'protocol': 'telnet' if e['id'] in telnet else 'ssh', **base}
         if k == 'knock':
-            v['by'] = 'telnet' if e.get('client') == 'telnet' else 'ssh'
-            yield say('session.connect', 'New connection: %s [session: %s]' % (e['ip'], e['id']), src_port=0, dst_ip='0.0.0.0', dst_port=23 if v['by'] == 'telnet' else 22)
-            if v['by'] == 'ssh':
+            if e.get('client') == 'telnet':
+                telnet.add(e['id'])
+            yield say('session.connect', 'New connection: %s [session: %s]' % (e['ip'], e['id']), src_port=0, dst_ip='0.0.0.0', dst_port=23 if e['id'] in telnet else 22)
+            if e['id'] not in telnet:
                 yield say('client.version', 'Remote SSH version: %s' % e.get('client'), version=e.get('client'))
                 if e.get('hassh'):
                     yield say('client.kex', 'SSH client hassh fingerprint: %s' % e['hassh'], hassh=e['hassh'])
@@ -82,13 +81,12 @@ HARM = {'key': 35, 'upload': 25, 'tool': 30, 'cron': 25, 'password': 35, 'rootki
 LOCAL = re.compile(r'(127|10|192\.168|172\.(1[6-9]|2\d|3[01])|169\.254|0)\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|::1?$|f[cdef]|2001:db8|(192\.0\.2|198\.51\.100|203\.0\.113)\.', re.I)
 
 
-def proof(v, own):
+def proof(r):
     """0 to 100: how sure is it that somebody at this address attacks? For all its visits together."""
-    tries = sum(x['tries'] for x in v)
-    n = min(40, tries * 4) + (15 if sum(bool(x['tries']) for x in v) > 2 else 0)
-    n += 20 if any(x['commands'] for x in v) else 10 if any(x['tunnels'] for x in v) else 0
-    n += min(50, sum(HARM.get(k, 0) for k in {e['ev'] for x in v for e in own.get(x['id'], ())}))
-    if len({x['hassh'] for x in v if x['hassh']}) > 3:       # many different programs: many people behind one address
+    n = min(40, r['tries'] * 4) + (15 if r['tried'] > 2 else 0)
+    n += 20 if r['typed'] else 10 if r['tunnels'] else 0
+    n += min(50, sum(HARM.get(k, 0) for k in r['kinds']))
+    if len(r['programs']) > 3:                               # many different programs: many people behind one address
         n -= 25
     return max(0, min(100, n))
 
@@ -98,25 +96,46 @@ def abuse_rows(all_events, own=(), left=None, enough=ENOUGH, now=None, tor=(), l
     """[(address, categories, time, comment)]: one for each address, never our own.
 
     held counts what stays home and why; listed is {address: when we listed it before}."""
-    best, held, listed = {}, held if held is not None else {}, listed or {}
     all_events = list(all_events)
-    events_of = split(all_events)
-    for v in gather(all_events):
+    own_events = {}
+    for e in all_events:
+        own_events.setdefault(e.get('id'), []).append(e)
+    return listing(((v, own_events[v['id']], 1) for v in gather(all_events)), own, left, enough, now, tor, listed, held)
+
+
+def listing(visits, own=(), left=None, enough=ENOUGH, now=None, tor=(), listed=None, held=None, more=None):
+    """The same, for visits from every(). more: {address: tries that were only counted (crowd.py)}."""
+    best, held, listed, known = {}, held if held is not None else {}, listed or {}, {}
+    for v, events_of, many in visits:
         if v['ip'] in own:
             if left is not None:
                 left.add(v['ip'])
             continue
         if LOCAL.match(v['ip']) or not (v['tries'] > 1 or v['commands']):
             continue
-        row = best.setdefault(v['ip'], {'t': v['t'], 'tries': 0, 'does': {}, 'telnet': False, 'visits': []})
-        row['t'], row['tries'] = max(row['t'], v['t']), row['tries'] + v['tries']
+        row = best.setdefault(v['ip'], {'t': v['t'], 'first': v['t'], 'tries': 0, 'tried': 0, 'typed': False, 'tunnels': False, 'does': {}, 'telnet': False, 'kinds': set(), 'programs': set()})
+        if v['t'] < row['first']:                            # what they did first comes first
+            row['first'], row['does'] = v['t'], {**{tech: name for c in v['commands'][:40] for _, tech, name, _ in explain(c)}, **row['does']}
+        row['t'], row['tries'] = max(row['t'], v['t']), row['tries'] + v['tries'] * many
         row['telnet'] |= v['client'] == 'telnet'
-        row['visits'].append(v)
+        row['tried'] += bool(v['tries']) * many
+        row['typed'] |= bool(v['commands'])
+        row['tunnels'] |= bool(v['tunnels'])
+        row['kinds'].update(e['ev'] for e in events_of)
+        row['programs'].update({v['hassh']} - {None, ''})
         for c in v['commands'][:40]:
-            for _, tech, name, _ in explain(c):
-                row['does'][tech] = name
+            means = known.get(c)
+            if means is None:
+                means = explain(c)
+                if len(known) < 5000:
+                    known[c] = means
+            for _, tech, name, _ in means:
+                row['does'].setdefault(tech, name)
+    for ip, n in (more or {}).items():
+        if ip in best:
+            best[ip]['tries'] += n
     for ip, r in sorted(best.items(), key=lambda x: -x[1]['t']):
-        sure = proof(r['visits'], events_of)
+        sure = proof(r)
         no = 'too little proof' if sure < enough else 'Tor exits: thousands of people share them' if ip in tor else 'seen too long ago, the address may have a new owner' if now and now - r['t'] > FRESH * 86400 else \
             'on your last list already' if ip in listed and r['t'] - listed[ip] < AGAIN * 86400 else ''
         if no:
@@ -148,7 +167,10 @@ def abuse(folder, days=None, what=None, *_):
     memory = os.environ.get('ROOM22_LISTED') or os.path.join(folder, 'abuse-sent')
     listed = {l[0]: float(l[1]) for l in lines_of(memory) if len(l) == 2 and l[1].isdigit()}
     tor = {l[0] for l in lines_of(os.path.join(folder, 'tor-exits.txt'))}
-    rows = list(abuse_rows(events(folder, int(days) if days and days.isdigit() else 1), yours(folder), left, now=now, tor=tor, listed=listed, held=held))
+    days, more = int(days) if days and days.isdigit() else 1, {}
+    for e in events(folder, days, kinds=('repeat',)):
+        more[e['ip']] = more.get(e['ip'], 0) + e['tries']
+    rows = list(listing(every(folder, days), yours(folder), left, now=now, tor=tor, listed=listed, held=held, more=more))
     if what == 'sent':                                       # remember them, so that nobody is reported every day
         with open(memory, 'w', encoding='utf-8') as f:
             f.write(''.join('%s %d\n' % (ip, t) for ip, t in {**{ip: t for ip, t in listed.items() if now - t < 60 * 86400}, **{r[0]: now for r in rows}}.items()))
@@ -230,7 +252,7 @@ def iocs(folder, days=None, *_):
     """room22 iocs [DAYS] > list.csv"""
     out, day = csv.writer(sys.stdout, lineterminator='\n'), lambda t: time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(t))
     out.writerow(['Type', 'Value', 'Confidence', 'First', 'Last', 'Addresses', 'Note'])
-    rows = sorted(ioc_rows(events(folder, int(days) if days and days.isdigit() else 7), yours(folder), time.time()), key=lambda r: (-r[2], r[0], r[1]))
+    rows = sorted(ioc_rows(events(folder, int(days) if days and days.isdigit() else 7, kinds=('upload', 'inside', 'url', 'clue', 'outward', 'key')), yours(folder), time.time()), key=lambda r: (-r[2], r[0], r[1]))
     for kind, value, sure, first, last, n, note in rows:
         out.writerow([kind, value.replace('http', 'hxxp', 1) if kind == 'url' else value, sure, day(first), day(last), n, note])
     print('\n%d lines. Confidence is out of 100; under 50 is only a hint. Nothing was sent.' % len(rows), file=sys.stderr)

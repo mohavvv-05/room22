@@ -1,7 +1,7 @@
 """Says in plain words what a command is for.
 
 Each rule has a short name, a pattern, a goal, the MITRE ATT&CK technique and
-a sentence (techniques checked on attack.mitre.org on 28 December 2026).
+a sentence (techniques checked on attack.mitre.org on 28 and 31 December 2026).
 No AI and no guessing: if no rule fits, we say nothing. Text that was packed
 with base64 is unpacked and read too. It is only read, never run.
 """
@@ -16,7 +16,7 @@ TECHNIQUES = {
     'T1053.003': 'Cron', 'T1098': 'Account Manipulation', 'T1098.004': 'SSH Authorized Keys', 'T1136.001': 'Create a Local Account',
     'T1222.002': 'Linux File Permissions Modification', 'T1070.003': 'Clear Command History', 'T1070.004': 'File Deletion',
     'T1685': 'Disable or Modify Tools', 'T1685.006': 'Clear Linux System Logs', 'T1686': 'Disable or Modify System Firewall',
-    'T1489': 'Service Stop', 'T1059.004': 'Unix Shell', 'T1140': 'Decode Files or Information', 'T1552.001': 'Credentials In Files',
+    'T1489': 'Service Stop', 'T1059.004': 'Unix Shell', 'T1059.008': 'Network Device CLI', 'T1602.002': 'Network Device Configuration Dump', 'T1140': 'Decode Files or Information', 'T1552.001': 'Credentials In Files',
     'T1552.003': 'Shell History', 'T1552.004': 'Private Keys', 'T1003.008': '/etc/passwd and /etc/shadow', 'T1497.001': 'Sandbox Check',
     'T1496.001': 'Compute Hijacking', 'T1090': 'Proxy', 'T1548.003': 'Sudo', 'T1543.002': 'Systemd Service',
     'T1546.004': 'Shell Configuration Change', 'T1485': 'Data Destruction', 'T1021.004': 'SSH', 'T1611': 'Escape to Host', 'T1609': 'Container Administration Command',
@@ -72,6 +72,8 @@ RULES = [(key, re.compile(p, re.I | re.S), goal, tech, say) for key, p, goal, te
     ('keys', r'id_(rsa|ed25519|ecdsa|dsa)|known_hosts', 'steal', 'T1552.004', 'Looks for keys that open other servers.'),
     ('secrets', r'\.env\b|\.aws|credentials|tdata|TelegramDesktop|wallet|\.git-credentials|password', 'steal', 'T1552.001', 'Looks for saved passwords, accounts or wallets.'),
     ('modem', r'ttyGSM|smsd|modem|qmuxd', 'steal', 'T1082', 'Looks for a phone modem that can send paid text messages.'),
+    ('config', r'^\s*(do\s+)?sh(o|ow)?\s+(run|start)[\w-]*(?![\w.])|^\s*(cat|more)\s+\S*startup\.conf', 'steal', 'T1602.002', 'Reads the settings of the router, with the passwords in them.'),
+    ('router', r'^\s*(en(able)?|conf(ig(ure)?)?(\s+t\w*)?|start|system|shell|linuxshell|start-shell|sho?\s+(run|start|ip|ver|vlan|arp|int|mac|log|clock|users|\?)[\w-]*(?![\w.])[^;&]*|show\s+[a-z?][^;&]*)\s*$', 'look', 'T1059.008', 'Tries the command line of a router.'),
     ('nonsense', r'busybox\s+[A-Za-z]{4,}\s*$', 'test', 'T1497.001', 'Calls a word that does not exist, to see if a real shell answers.'),
     ('echo', r'(^|[;&|]\s*)echo\s+(-e\s+)?["\']?[\w\\ ]{1,24}["\']?\s*($|[;&|])', 'test', 'T1497.001', 'Checks that the machine answers like a real one.'),
     ('write', r'\btouch\s+\S+[^;]*&&\s*echo', 'test', 'T1083', 'Checks if it may write files here.'),
@@ -90,7 +92,7 @@ RULES = [(key, re.compile(p, re.I | re.S), goal, tech, say) for key, p, goal, te
     ('users', r'/etc/passwd', 'look', 'T1033', 'Reads the list of users.'),
     ('sudo', r'(?:^|[;&|(\n]\s*)sudo\b', 'look', 'T1548.003', 'Tries to use administrator rights.'),
     ('files', r'\b(ls|find|locate|cat|cd|pwd|du|which)\b', 'look', 'T1083', 'Looks around in the files.'),
-    ('run', r'(^|[;&|(]\s*|\b(nohup|exec|sudo|sh|bash)\s+)(\./|/tmp/|/dev/shm/|/var/tmp/)\S+|(?<![\w./])(ba|da)?sh\b(?!\s*/)|\bperl\b|\bpython\d?\b', 'bring', 'T1059.004', 'Runs a script or a program it brought.'),
+    ('run', r'(^|[;&|(]\s*|\b(nohup|exec|sudo|sh|bash)\s+)(\./|/tmp/|/dev/shm/|/var/tmp/)\S+|(?<![\w./])(ba|da)?sh\b(?!\s*/|\s+(run|start|ip|ver|vlan|arp|int|mac|log|clock|users|\?)[\w-]*(?![\w.])(\s|$))|\bperl\b|\bpython\d?\b', 'bring', 'T1059.004', 'Runs a script or a program it brought.'),
 ]]
 
 

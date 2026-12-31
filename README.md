@@ -6,7 +6,7 @@ An SSH and Telnet honeypot: a fake company with six servers. It lets attackers i
 
 SSH uses port 22, Telnet uses port 23. In [my portfolio](https://portfolio.mohamedbrhir.com/) every skill has a room, so this one is Room 22: the room only attackers enter.
 
-**Status:** version 3.2. Room 22 has been open to the internet since 28 December 2026. The first real visitor came 12 seconds later. The Telnet door opened one day after that.
+**Status:** version 3.3. Room 22 has been open to the internet since 28 December 2026. The first real visitor came 12 seconds later. The Telnet door opened one day after that.
 
 ## The ring: attackers against attackers
 
@@ -72,7 +72,7 @@ A random seed decides the names, addresses, passwords and hardware, so no two co
 
 **Marked passwords.** Every visitor reads different passwords in the fake files. When one of them comes back from another address, we know who passed it on.
 
-**Nobody can fill the log.** In one night a single Telnet program came 52,000 times, always with the same ten lines, and filled the log of the day. Nobody else was written down until midnight. Now every network has its own part of the log. After that, Room 22 writes down only visits that do something new, and counts the rest. The last quarter of the log is for quiet addresses.
+**Nobody can fill the log.** In one night a single Telnet program came 52,000 times, always with the same ten lines, and filled the log of the day. Nobody else was written down until midnight. Now every network has its own part of the log. After that, Room 22 writes down only visits that do something new, and counts the rest. The last quarter of the log is for quiet addresses. The Telnet door counts sooner: from each address only the first visits are written down, then only a new password, command or link.
 
 **Uploads are never started.** Normally Room 22 keeps only the hashes. With `keep_samples = true` the files stay too: packed, scrambled, without the right to run, and with a limit per file, per day and in total.
 
@@ -93,7 +93,7 @@ Each command also gets a plain sentence and its MITRE ATT&CK technique. Attacker
 
 **A bell for your phone.** `room22-bell` can send one short message when a person comes in. It is off until you give it an address. It is the only part with a way to the internet, so it knows only a time and a visit number.
 
-**Telnet.** The second door is off until you open it with `room22 telnet on`. Behind it are the same machines and the same ring.
+**Telnet.** The second door is off until you open it with `room22 telnet on`. Behind it is not a server but the router of a branch office: `enable`, `show running-config`, `show vlan`, `configure terminal`. Below it is a tiny Linux with BusyBox, like in a real router, because that is what the programs on this door look for. No way leads from there to the six servers. Visitors who come at the same time share this router, so they can fight on it too.
 
 **Tunnels.** Many attackers only want to go through a server, to send spam or to attack somebody else. Room 22 says yes, answers like a website or a mail server, and sends nothing anywhere.
 
@@ -151,7 +151,7 @@ attacker ──> systemd ──> front door ──────> pipe ──> sto
 `tests/probe.py` plays an attacker who already controls the program. It tries 67 ways out of the two rooms, and all of them are closed. While I built version 1 it found three real holes: the front door could be reset and used to call out, TCP Fast Open could do the same, and the program could talk to D-Bus.
 
 ```bash
-tests/run.sh       # 118 tests, about nine minutes
+tests/run.sh       # 147 tests, about nine minutes
 tests/escape.sh    # the ways out, needs sudo and systemd
 ```
 

@@ -46,6 +46,8 @@ NAMES = {'systemd-network': 'systemd Network Management,,,', 'systemd-resolve': 
 
 
 class World:
+    busybox = 'BusyBox v1.30.1 (Ubuntu 1:1.30.1-4ubuntu6.5) multi-call binary.'
+
     def __init__(self, company, role, facts=None, box=None):
         spec = ROLES[role]
         self.co, self.role, self.box, self.system = company, role, box, spec['system']
@@ -137,7 +139,7 @@ class World:
         return ''.join(r.choice('ABCDEFGHIJKLMNOPQRSTUVWXYZ234567') for _ in range(n))
 
     def hexes(self, label, n):
-        return hashlib.sha512(('%s:%s' % (label, self.co.seed)).encode()).hexdigest()[:n]
+        return hashlib.sha512(('%s:%s' % (label, self.co.seed)).encode('utf-8', 'replace')).hexdigest()[:n]
 
     def keypair(self, folder, label, note, name, owner):
         self.folder(folder, mode=0o700, owner=owner)
@@ -327,7 +329,7 @@ class World:
         for n, uid, _, shell in self.rows:
             lock = '*' if s.family == 'debian' or uid else '!!'
             if shell == '/bin/bash' and n != 'admin':
-                raw = hashlib.sha512((self.uuid + n).encode()).digest() + hashlib.sha512(n.encode()).digest()
+                raw = hashlib.sha512((self.uuid + n).encode('utf-8', 'replace')).digest() + hashlib.sha512(n.encode('utf-8', 'replace')).digest()
                 lock = '$6$' + base64.b64encode(raw[:12], b'./').decode() + '$' + base64.b64encode(raw[:64], b'./').decode()[:86]
             lines.append(f'{n}:{lock}:{int(self._old() / DAY)}:0:99999:7:::\n')
         secret = dict(mode=0o640 if s.family == 'debian' else 0, gid=42 if s.family == 'debian' else 0)
@@ -554,5 +556,5 @@ def noise(label, size):
 def elf(name, size=2048):
     """A program that looks real to "file" and "dd", but is only noise."""
     head = b'\x7fELF\x02\x01\x01' + bytes(9) + b'\x03\x00\x3e\x00\x01\x00\x00\x00' + bytes(4)
-    head += b'\x40' + bytes(7) + hashlib.sha256(name.encode()).digest() + bytes(16)
+    head += b'\x40' + bytes(7) + hashlib.sha256(name.encode('utf-8', 'replace')).digest() + bytes(16)
     return head.decode('utf-8', 'surrogateescape') + noise(name, min(size, 200000) - len(head))

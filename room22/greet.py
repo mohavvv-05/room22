@@ -31,7 +31,7 @@ def last_login(sh):
 def greeting(sh):
     w, s, now = sh.world, sh.world.system, sh.now()
     if w.box:
-        return ''
+        return getattr(w, 'banner', '')
     if sh.layer.raw(sh.home + '/.hushlogin') is not None:
         return ''
     if s.family == 'redhat':

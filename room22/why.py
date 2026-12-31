@@ -16,7 +16,8 @@ import sys
 import time
 
 from .families import visits as gather
-from .story import B, D, O, X, count, events, safe, told
+from .log import events, every, one
+from .story import B, D, O, X, count, safe, told
 
 TAGS = {
     'auth-mismatch': 'the password was wrong', 'ring-conflict': 'another attacker was in the way', 'bot-timeout': 'its own clock ran out while we were still answering', 'probe-exit': 'only asked questions about the machine, then left',
@@ -106,35 +107,34 @@ def silent(own):
     return None
 
 
-def split(all_events):
-    """The events of each visit."""
-    out = collections.defaultdict(list)
-    for e in all_events:
-        if 'id' in e:
-            out[e['id']].append(e)
-    return out
-
-
 def why(folder, id_=None, *_):
-    found = events(folder)
-    own, all_ = split(found), gather(found)
-    ends = collections.Counter(last_line(v) for v in all_ if v['commands'])
+    last = {}
+    for e in events(folder, kinds=('command',)):             # how many visits stop at the same command?
+        last[e['id']] = hash(last_line({'commands': [e['text']]}))
+    ends = collections.Counter(last.values())
     if id_:
-        v = next((v for v in all_ if v['id'].startswith(id_)), None)
-        if v is None:
+        own = one(folder, 7, id_)
+        if not own:
             sys.exit('No visit with this ID in the last 7 days.')
-        tag, sure, text = judge(v, own[v['id']], ends)
+        v, = gather(own)
+        tag, sure, text = judge(v, own, {last_line(v): ends[hash(last_line(v))]})
         print('%sVisit %s%s from %s, %.0f s, %s\n\n%s%s%s (%s): %s\n%s\n\nThe end of it:' % (B, v['id'], X, v['ip'], v['seconds'], count(len(v['commands']), 'command'), O, tag, X, sure, TAGS.get(tag, tag), safe(text)))
-        start = own[v['id']][0]['t']
-        for e in own[v['id']][-14:]:
+        start = own[0]['t']
+        for e in own[-14:]:
             print('  %s%7.1f s%s  %s%s' % (D, e['t'] - start, X, safe(told(e)).split('\n')[0][:150], ' (after they were gone)' if e.get('late') else ''))
         return
-    rows = [(v, *judge(v, own[v['id']], ends)) for v in all_]
-    inside = [r for r in rows if r[0]['in']]
-    for v, tag, sure, text in inside[-30:]:
-        print('%s%s%s  %s  %-15s  %s%-15s%s %-6s  %s' % (B, v['id'], X, time.strftime('%d %b %H:%M', time.gmtime(v['t'])), v['ip'], O, tag, X, sure, safe(text)[:90]))
+    total, inside = collections.Counter(), []
+    for v, own, many in every(folder):
+        tag, sure, text = judge(v, own, {last_line(v): ends[hash(last_line(v))]})
+        total[tag, sure] += many
+        if v['in']:
+            inside.append((v['t'], v['id'], v['ip'], tag, sure, safe(text)[:90]))
+            if len(inside) > 1000:
+                inside = sorted(inside)[-30:]
+    for t, visit, ip, tag, sure, text in sorted(inside)[-30:]:
+        print('%s%s%s  %s  %-15s  %s%-15s%s %-6s  %s' % (B, visit, X, time.strftime('%d %b %H:%M', time.gmtime(t)), ip, O, tag, X, sure, text))
     print('\n%sThe last 7 days%s' % (B, X))
-    for (tag, sure), n in collections.Counter((r[1], r[2]) for r in rows).most_common():
+    for (tag, sure), n in total.most_common():
         print('%7d  %-15s %-6s  %s' % (n, tag, sure, TAGS.get(tag, '')))
     print('\nOne visit, with its end: sudo room22 why ID')
 
@@ -177,7 +177,7 @@ def missing(all_events, own=()):
 
 def gaps(folder, *_):
     from .export import yours
-    rows = missing(events(folder, 30), yours(folder))
+    rows = missing(events(folder, 30, kinds=('unknown', 'gap', 'bug', 'limit')), yours(folder))
     open_, theirs = ([r for r in rows if not r[5] and (r[0] == 'their own file') == x] for x in (False, True))
     print('%sWhat attackers asked for and did not really get%s (30 days)\n' % (B, X))
     if open_:

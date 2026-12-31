@@ -84,8 +84,9 @@ class Company:
     def machine(self, role):
         """Machines are built the first time somebody goes there."""
         if role not in self.machines:
+            from .router import Router
             from .world import World
-            self.machines[role] = World(self, role)
+            self.machines[role] = World(self, role) if role != 'router' else Router(self)
         return self.machines[role]
 
     def fresh(self):

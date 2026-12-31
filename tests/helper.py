@@ -223,7 +223,7 @@ def plain(text):
 def sit(role='files', user='root', tty=False, ip='198.51.100.7', company=COMPANY):
     """A shell on one of the machines, without SSH. Returns the shell; its events are in .log"""
     w, guest, log = company.machine(role), Guest(company, ip), []
-    sh = Shell(w, guest.layer(w), user, lambda kind, /, **data: log.append((kind, data)), tty, (ip, 40022), guest)
+    sh = getattr(w, 'shell', Shell)(w, guest.layer(w), user, lambda kind, /, **data: log.append((kind, data)), tty, (ip, 40022), guest)
     sh.log, sh.width = log, 120
     return sh
 

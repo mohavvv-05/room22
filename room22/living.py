@@ -164,7 +164,7 @@ def process_file(sh, path):
     name = cmd.strip('[]') if kernel else 'systemd' if first == '/sbin/init' else first.rsplit('/', 1)[-1]
     node = lambda text, mode=0o444: Node('f', text, mode, owner, owner, t, size=0)
     if what == 'exe':
-        real = p.get('exe') or (first if first[:1] == '/' else {'bash': '/usr/bin/bash', 'sshd': '/usr/sbin/sshd', 'nginx': '/usr/sbin/nginx'}.get(name, '/usr/bin/' + name))
+        real = p.get('exe') or (first if first[:1] == '/' else {'bash': '/usr/bin/bash', 'sshd': '/usr/sbin/sshd', 'nginx': '/usr/sbin/nginx'}.get(name, '/usr/bin/' + name if sh.world.system.family != 'busybox' else '/bin/busybox'))
         real = {'/sbin/init': '/usr/lib/systemd/systemd'}.get(real, real)
         return Node('l', '' if kernel else real, 0o777 if mine else 0, owner, owner, t)
     if what in ('cwd', 'root'):
@@ -211,7 +211,7 @@ def facts(sh, p, name, cmd, kernel, owner):
             p['pid'], name[:15], p['stat'][:1], p.get('ppid', 1), 0 if kernel else p['pid'], 0 if kernel else p['pid'], 34816 if own and sh.tty else 0, p['pid'] if own and sh.tty else -1, rss // 4, ran * 9 // 10, ran - ran * 9 // 10, -20 if '<' in p['stat'] else 0, began, p['vsz'] * 1024, rss // 4,
             '0 0 0 0 0' if kernel else '94210398683136 94210399369865 140725404258864 0 0', 0 if kernel else 65536, p['pid'] % sh.world.cores, '0 0 0 0 0 0 0' if kernel else '94210399615760 94210399663304 94210413846528 140725404261213 140725404261219 140725404261219 140725404262382'),
         'limits': lambda: 'Limit                     Soft Limit           Hard Limit           Units     \n' + ''.join('%-25s %-20s %-20s %-10s\n' % x for x in LIMITS),
-        'maps': lambda: '55d0c4a00000-55d0c4b1d000 r-xp 00000000 fc:01 1835 /usr/bin/%s\n7f1e5c000000-7f1e5c1e5000 r-xp 00000000 fc:01 3712 /usr/lib/x86_64-linux-gnu/libc-%d.%d.so\n7ffd0c1f0000-7ffd0c211000 rw-p 00000000 00:00 0 [stack]\n' % ((name,) + sh.world.system.glibc),
+        'maps': lambda: '00400000-004e8000 r-xp 00000000 1f:03 212 /bin/busybox\n006e7000-006ea000 rw-p 000e7000 1f:03 212 /bin/busybox\n7f1e5c000000-7f1e5c096000 r-xp 00000000 1f:03 97 /lib/ld-musl-x86_64.so.1\n7ffd0c1f0000-7ffd0c211000 rw-p 00000000 00:00 0 [stack]\n' if sh.world.system.glibc is None else '55d0c4a00000-55d0c4b1d000 r-xp 00000000 fc:01 1835 /usr/bin/%s\n7f1e5c000000-7f1e5c1e5000 r-xp 00000000 fc:01 3712 /usr/lib/x86_64-linux-gnu/libc-%d.%d.so\n7ffd0c1f0000-7ffd0c211000 rw-p 00000000 00:00 0 [stack]\n' % ((name,) + sh.world.system.glibc),
         'status': lambda: 'Name:\t%s\nUmask:\t0022\nState:\t%s\nTgid:\t%d\nNgid:\t0\nPid:\t%d\nPPid:\t%d\nTracerPid:\t0\nUid:\t%d\t%d\t%d\t%d\nGid:\t%d\t%d\t%d\t%d\nFDSize:\t256\nGroups:\t%d \n'
                   'VmPeak:\t%8d kB\nVmSize:\t%8d kB\nVmRSS:\t%8d kB\nThreads:\t1\nSigQ:\t0/63432\nCapInh:\t0000000000000000\nCapPrm:\t%s\nCapEff:\t%s\nCapBnd:\t%s\nNoNewPrivs:\t0\nSeccomp:\t%d\nCpus_allowed_list:\t0-%d\n' % (
                       name[:15], {'R': 'R (running)', 'I': 'I (idle)'}.get(p['stat'][:1], 'S (sleeping)'), p['pid'], p['pid'], p.get('ppid', 1), *[owner] * 9, p['vsz'], p['vsz'], rss,

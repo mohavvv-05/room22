@@ -19,13 +19,19 @@
 #   sudo room22 bell on      a message on your phone when a person comes in (or off)
 [ "$(id -u)" = 0 ] || { echo "Use: sudo room22 $*"; exit 1; }
 # Your own addresses: every one that ever logged in to the real SSH of this server. The
-# log is big, so we remember where we stopped. A line must begin with "Accepted": attackers
-# choose the user name in it, but never the beginning.
+# log is big and the disk is slow, so after the first time we only open the files that changed
+# since then. A line must begin with "Accepted": attackers choose the user name in it, but
+# never the beginning.
 mine() {
-  local d=${ROOM22_MINE:-/var/lib/room22-mine}; mkdir -p -m 700 "$d"; touch "$d/addresses"
-  [ -e "$d/cursor" ] || echo "Looking for your own addresses in the log of the real SSH. Only the first time takes a minute." >&2
-  { cat "$d/addresses"; journalctl _UID=0 _COMM=sshd-session + _UID=0 _COMM=sshd -q -o cat --no-pager -g '^Accepted ' --cursor-file="$d/cursor" |
-    sed -nE 's/^Accepted [a-z/-]+ for [^ ]+ from ([0-9a-fA-F.:]+) port [0-9]+.*/\1/p'; } | sort -u > "$d/new" && mv "$d/new" "$d/addresses"
+  local d=${ROOM22_MINE:-/var/lib/room22-mine} where=() first=""; mkdir -p -m 700 "$d"; touch "$d/addresses" "$d/now"
+  if [ -e "$d/looked" ]; then
+    mapfile -t where < <(find /var/log/journal /run/log/journal -name 'system*.journal' -newer "$d/looked" -printf '--file=%p\n' 2>/dev/null)
+    where+=(--since "@$(($(stat -c %Y "$d/looked") - 120))")
+  else
+    first=yes; echo "Looking for your own addresses in the log of the real SSH. Only the first time takes a minute." >&2
+  fi
+  { cat "$d/addresses"; [ -z "$first" ] && [ ${#where[@]} -le 2 ] || journalctl "${where[@]}" _UID=0 _COMM=sshd-session + _UID=0 _COMM=sshd -q -o cat --no-pager -g '^Accepted ' |
+    sed -nE 's/^Accepted [a-z/-]+ for [^ ]+ from ([0-9a-fA-F.:]+) port [0-9]+.*/\1/p'; } | sort -u > "$d/new" && mv "$d/new" "$d/addresses" && mv "$d/now" "$d/looked"
   [ -s "$d/addresses" ] || echo "No login to the real SSH found, so nothing is left out. Look for your own address before you send this list." >&2
   cat "$d/addresses"
 }
@@ -46,6 +52,7 @@ case "$1" in
     echo "Recordings: $(du -sh /var/lib/private/room22 | cut -f1)" ;;
   visits|people|replay|timeline|families|report|uploads|company|sample|live|ring|cowrie|abuse|iocs|why|gaps)
     case "$1" in abuse|iocs|gaps) ROOM22_OWN=$(mine | tr '\n' ' '); export ROOM22_OWN ROOM22_LISTED="${ROOM22_MINE:-/var/lib/room22-mine}/listed" ;; esac
+    [ "$1" = live ] || renice -n 10 $$ >/dev/null         # the doors and the websites go first
     cd /opt/room22 && PYTHONDONTWRITEBYTECODE=1 exec .venv/bin/python -m room22 "$@" --data /var/lib/private/room22 ;;
   telnet)
     case "$2" in

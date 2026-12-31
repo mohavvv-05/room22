@@ -176,6 +176,7 @@ class Shell:
     trusted = False                  # they typed the right password for sudo
     last = False                     # "ssh host command": the shell ends after this line
     called = ''                      # the name they used to come here with ssh
+    simple, begun = False, ''        # simple: not a shell but a list of commands, like on a router
 
     def __init__(self, world, layer, user='root', event=None, tty=False, came_from=('192.0.2.1', 40022), guest=None, above=None):
         from .commands import COMMANDS, BUILTINS
@@ -406,6 +407,13 @@ class Shell:
                 self.goodbye(io)
                 self.save_files(io)
             yield
+
+    def unfinished(self, text):
+        return not finished(text)
+
+    def wrong(self, e, once=False):
+        """A line that makes no sense. once: ssh host "command"."""
+        return '%s: %s\n' % ('bash: -c: line 0' if once else '-bash', e)
 
     def complain(self, e, io):
         io.err('%s: %s\n' % (self.prefix(), e))
@@ -854,6 +862,8 @@ class Shell:
     def prefix(self):
         if self.name in ('sh', 'dash') and self.world.system.family == 'debian':
             return self.name + ': 1'
+        if self.world.system.family == 'busybox':
+            return self.name if self.name == 'sh' and self.tty and not self.level else self.name + ': line 1'
         if self.name in ('bash', '-bash', 'sh'):
             return self.name + ': line 1' if (self.level or not self.tty) and self.world.system.bash >= '5.1' else self.name
         return self.name + ': line 1'
@@ -893,7 +903,7 @@ class Shell:
         if node is None:
             self.event('unknown', name=name[:80])
             from .packages import hint
-            io.err(hint(self, name) or '%s: %s: %s\n' % (self.prefix(), name, 'not found' if self.prefix()[-3:] == ': 1' else 'No such file or directory' if '/' in name else 'command not found'))
+            io.err(hint(self, name) or '%s: %s: %s\n' % (self.prefix(), name, 'not found' if self.prefix()[-3:] == ': 1' or self.world.system.family == 'busybox' else 'No such file or directory' if '/' in name else 'command not found'))
             return 127
         if node.kind == 'd':
             io.err('%s: %s: Is a directory\n' % (self.prefix(), name))
@@ -1071,7 +1081,8 @@ class Shell:
         text = node.text(self)
         if '@@' in text:
             text, names = self.world.co.reveal(text, self.ip)
-            self.event('bait', path=path, words=sorted(names))
+            if names:                        # and not a program that has two @ in it by chance
+                self.event('bait', path=path, words=sorted(names))
         elif node.tag == 'bait':
             self.event('bait', path=path)
         elif path in LEARN:

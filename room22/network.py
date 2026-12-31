@@ -75,6 +75,9 @@ def ask_web(sh, url, tool, io=None):
             return (404, 'cloudflare', Node('f', NGINX404.replace('nginx/1.18.0 (Ubuntu)', 'cloudflare'))) if tool in ('wget', 'busybox wget') else (301, 'cloudflare', Node('f', MOVED))
         sh.delay += 4
         raise DiskError('Failed to connect to %s port %s: Connection timed out' % (host, 443 if full[:5] == 'https' else 80))
+    if sh.guest and sh.guest.person and sh.world.role == 'router':
+        sh.delay += 4                            # no proxy out here: it just takes too long
+        raise DiskError('Failed to connect to %s port %s: Connection timed out' % (host, 443 if full[:5] == 'https' else 80))
     if sh.guest and sh.guest.person:             # people meet the company's proxy, programs get their file
         return 403, 'squid', Node('f', SQUID % (full[:200], full[:200]))
     return 200, 'application/octet-stream', fake_file(full, bool(io) and to_shell(sh, io))
@@ -171,7 +174,7 @@ def busybox_wget(sh, args, io):
     """BusyBox has its own small wget, and Telnet attackers use only that one."""
     flags, rest = options(args, 'OTPUYot')
     if not rest:
-        io.err('BusyBox v1.30.1 (Ubuntu 1:1.30.1-4ubuntu6.5) multi-call binary.\n\nUsage: wget [-c|--continue] [--spider] [-q|--quiet] [-O|--output-document FILE]\n\t[--header \'header: value\'] [-Y|--proxy on/off] [-P DIR]\n\t[-S|--server-response] [-U|--user-agent AGENT] [-T SEC] URL...\n\nRetrieve files via HTTP or FTP\n')
+        io.err(sh.world.busybox + '\n\nUsage: wget [-c|--continue] [--spider] [-q|--quiet] [-O|--output-document FILE]\n\t[--header \'header: value\'] [-Y|--proxy on/off] [-P DIR]\n\t[-S|--server-response] [-U|--user-agent AGENT] [-T SEC] URL...\n\nRetrieve files via HTTP or FTP\n')
         return 1
     quiet, out = 'q' in flags or 'quiet' in flags, str(flags.get('O') or flags.get('output-document') or '')
     for url in rest[:5]:
@@ -255,7 +258,7 @@ def tftp(sh, args, io):
     far = str(rest[2] if rest[2:] else rest[1] if rest[1:] else '') if ftp else str(flags.get('r') or flags.get('l') or '')
     near = str(rest[1] if rest[1:] else '') if ftp else str(flags.get('l') or posixpath.basename(far))
     if not rest or not far or not ftp and not {'g', 'p'} & set(flags):
-        io.err('BusyBox v1.30.1 (Ubuntu 1:1.30.1-4ubuntu6.5) multi-call binary.\n\nUsage: %s\n' % ('ftpget [OPTIONS] HOST [LOCAL_FILE] REMOTE_FILE\n\nDownload a file via FTP' if ftp else 'tftp [OPTIONS] HOST [PORT]\n\nTransfer a file from/to tftp server'))
+        io.err(sh.world.busybox + '\n\nUsage: %s\n' % ('ftpget [OPTIONS] HOST [LOCAL_FILE] REMOTE_FILE\n\nDownload a file via FTP' if ftp else 'tftp [OPTIONS] HOST [PORT]\n\nTransfer a file from/to tftp server'))
         return 1
     port = str(flags.get('P', '') if ftp else rest[1] if rest[1:] else '')
     url = '%s://%s%s/%s' % ('ftp' if ftp else 'tftp', rest[0], ':' + port if port.isdigit() else '', far.lstrip('/'))
@@ -599,6 +602,8 @@ def dns(sh, args, io):
 def cards(sh):
     """[(name, state, mac, [addresses], mtu)]"""
     w = sh.world
+    if w.role == 'router':
+        return w.cards()
     out = [('lo', 'UNKNOWN', '00:00:00:00:00:00', ['127.0.0.1/8'], 65536), (w.system.iface, 'UP', w.mac, [w.ip + ('/16' if w.box else '/24')], 1500)]
     if w.boxes:
         out += [('docker0', 'UP', '02:42:%s' % w.mac[6:-3] + ':0f', ['172.17.0.1/16'], 1500), ('br-' + w.hexes('br', 12), 'UP', '02:42:%s' % w.mac[6:-3] + ':1a', ['172.18.0.1/16'], 1500)]
@@ -663,7 +668,7 @@ def sockets(sh):
         if on:
             rows.append((kind, 'LISTEN' if kind == 'tcp' else 'UNCONN', '%s:%d' % (addr, port), '0.0.0.0:*', prog.rstrip(':'), now_))
     rows.append(('tcp', 'ESTAB', '%s:22' % w.ip, '%s:%d' % (sh.visitor, sh.visitor_port), 'sshd', sh.chain[0]['pid']))
-    db_ip = w.co.facts['db']['ip']
+    db_ip = w.co.facts['db']['ip'] if w.role != 'router' else ''
     if w.role in ('web', 'build'):
         rows += [('tcp', 'ESTAB', '%s:%d' % (w.ip, 48122 + 14 * i), db_ip + ':3306', 'php-fpm7.4' if w.role == 'web' else 'node', w.pid_of('php-fpm' if w.role == 'web' else 'node')) for i in range(3)]
     if w.role == 'db':

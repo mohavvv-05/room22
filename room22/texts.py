@@ -1097,7 +1097,10 @@ def xargs(sh, args, io):
         flag, v = args[i][:2], args[i][2:]
         if flag in ('-n', '-I', '-P', '-L', '-d', '-a', '-s', '-E') and not v:
             i += 1
-            v = args[i] if i < len(args) else ''
+            if i >= len(args):
+                io.err("xargs: option requires an argument -- '%s'\nTry 'xargs --help' for more information.\n" % flag[1])
+                return 1
+            v = args[i]
         i += 1
         if flag == '-n':
             n = max(1, number(v, 1))

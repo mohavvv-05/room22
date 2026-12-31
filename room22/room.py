@@ -24,7 +24,7 @@ from .greet import greeting, owner_comes_home
 from .keyboard import Editor, Rhythm, complete, next_key
 from .parse import Incomplete, ShellSyntax
 from .ring import Ring
-from .shell import MAX_WAIT, HangUp, Leave, SessionOver, Shell, finished
+from .shell import MAX_WAIT, HangUp, Leave, SessionOver, Shell
 from .transfer import Drop, TooMuch, scp, sftp
 
 DEFAULTS = {
@@ -67,6 +67,7 @@ class Room:
         self.co, self.line, self.set = company, line, settings
         self.inside, self.per_ip = 0, {}
         self.tries, self.welcome = {}, {}        # ip -> attempts, ip -> {user: the password that works}
+        self.known = {}                          # the same for the router behind the Telnet door
         self.guests, self.planted, self.told = {}, {}, set()
         self.shelf = collections.deque()         # whole uploaded files, the oldest first
         self.received = [0, 0]                   # day, bytes uploaded by everybody
@@ -88,6 +89,10 @@ class Room:
             self.age = time.time()
         return self.co.machine(self.co.front)
 
+    @property
+    def router(self):
+        return self.front and self.co.machine('router')      # as old as the others
+
     def guest(self, ip):
         """The same visitor finds their own files again when they return."""
         front = self.front
@@ -106,14 +111,14 @@ class Room:
             self.ring.loosen(ip)
         self.guests.clear() if ip is None else self.guests.pop(ip, None)
 
-    def is_full(self, ip):
+    def is_full(self, ip, role=None):
         """Nobody comes in: too many people, or an address we never want."""
-        return ip in self.set['never_let_in'] or self.inside >= self.set['max_visits'] or self.per_ip.get(ip, 0) >= self.set['max_per_ip'] or self.is_down(ip)
+        return ip in self.set['never_let_in'] or self.inside >= self.set['max_visits'] or self.per_ip.get(ip, 0) >= self.set['max_per_ip'] or self.is_down(ip, role)
 
-    def is_down(self, ip):
+    def is_down(self, ip, role=None):
         """They restarted the machine a moment ago: it does not answer yet."""
         guest = self.guests.get(ip)
-        layer = guest and guest.layers.get(self.co.front)
+        layer = guest and guest.layers.get(role or self.co.front)
         return bool(layer and layer.boot and layer.boot > time.time())
 
     def everyone(self, ip):
@@ -152,19 +157,37 @@ class Room:
         if said is False:
             return 'changed'
         if not said and not self.co.password_opens(front, user, password, ip):      # or did they find it inside?
-            tries = self.count_try(ip)
-            need = 1 + hmac.new(self.co.seed.encode(), ip.encode(), hashlib.sha256).digest()[0] % 3
-            real = user in self.front.users and self.front.users[user][1].startswith(('/root', '/home/'))
-            if not (real and 0 < len(password) <= 24 and (password == user or len(password) <= 6 or COMMON.search(password))):
-                return 'strong'
-            if tries < need:
-                return 'early'
+            no = self.weak(ip, user, password, user in self.front.users and self.front.users[user][1].startswith(('/root', '/home/')))
+            if no:
+                return no
             if len(self.welcome) > 5000:
                 self.welcome.clear()
             self.welcome.setdefault(ip, {})[user] = password
         if accounts:
             accounts.was_opened(front, user, password, ip)
         return ''
+
+    def weak(self, ip, user, password, real):
+        """One more try. '' when this password is bad enough, and they tried long enough."""
+        tries = self.count_try(ip)
+        need = 1 + hmac.new(self.co.seed.encode(), ip.encode(), hashlib.sha256).digest()[0] % 3
+        if not (real and 0 < len(password) <= 24 and (password == user or len(password) <= 6 or COMMON.search(password))):
+            return 'strong'
+        return 'early' if tries < need else ''
+
+    def why_not_router(self, ip, user, password):
+        """The same rules for the Telnet door. The router has its own users and passwords."""
+        known = self.known.get(ip, {})
+        if user in known:
+            return '' if known[user] == password else 'other'
+        no = self.weak(ip, user, password, True) if user in self.router.users else 'nobody'
+        if no == 'nobody':
+            self.count_try(ip)
+        if not no:
+            if len(self.known) > 5000:
+                self.known.clear()
+            self.known.setdefault(ip, {})[user] = password
+        return no
 
     def count_try(self, ip):
         if len(self.tries) > 20000:
@@ -238,9 +261,9 @@ class Room:
         for role in self.co.facts:
             self.co.machine(role)
         guest = Guest(self.co, '192.0.2.9')
-        for role in self.co.facts:
+        for role in (*self.co.facts, 'router'):
             w = self.co.machine(role)
-            sh = Shell(w, guest.layer(w), 'root', lambda kind, /, **data: None, True, ('192.0.2.9', 40000), guest)
+            sh = (w.shell if role == 'router' else Shell)(w, guest.layer(w), 'root', lambda kind, /, **data: None, True, ('192.0.2.9', 40000), guest)
             for line in ('id; ps aux; ls -la /etc | sort | head -3; python3 -c "print(1)"; echo x | base64 | md5sum; systemctl status cron; mysql -e "show tables"; diff /etc/hosts /etc/passwd',
                          'nvidia-smi; crontab -l; who; uptime; cp /bin/true /tmp/xmrig; chmod +x /tmp/xmrig; /tmp/xmrig -o a.example:1 & sleep 1; pkill xmrig; tar xzf /tmp/no.tgz; unzip /tmp/no.zip',
                          'find / -name "*.conf"; tar czf /tmp/a.tgz /etc; curl http://192.0.2.7/x; top -bn1; dpkg -l; rpm -qa; docker ps; apt list; date; cal; nope'):
@@ -291,8 +314,8 @@ class Session:
         self.visit = conn.get_extra_info('visit')
         self.guest = room.guest(self.visit.ip)
         self.tty = process.term_type is not None              # some clients send an empty name
-        w = room.front
-        self.sh = Shell(w, self.guest.layer(w), self.visit.user or 'root', self.note, self.tty, conn.get_extra_info('peername')[:2], self.guest)
+        w = room.front if self.visit.client != 'telnet' else room.router
+        self.sh = (Shell if self.visit.client != 'telnet' else w.console)(w, self.guest.layer(w), self.visit.user or 'root', self.note, self.tty, conn.get_extra_info('peername')[:2], self.guest)
         self.home = self.sh
         self.editor, self.rhythm = Editor(), Rhythm()
         self.typed, self.at, self.eof, self.lines = '', 0, False, set()
@@ -440,6 +463,10 @@ class Session:
             return await self.plain_line()
         ed = self.editor
         await self.show(ed.start(q.prompt, q.history, q.complete, q.hidden))
+        simple = self.sh.simple and q.complete is not None
+        if simple and self.sh.begun:                         # after "show ?" the router writes "show " again
+            await self.show(ed.put(self.sh.begun))
+            self.sh.begun = ''
         while True:
             run = LETTERS.match(self.typed, self.at) if ed.plain() else None
             if run and len(run[0]) > 1:                      # many letters at once: a program, or a paste
@@ -449,6 +476,11 @@ class Session:
             key = await self.key()
             if key is None:
                 return None
+            if simple and key == '?':                        # a router answers this key at once
+                self.sh.begun = ed.text
+                await self.show(ed.put('?') + ed.finish())
+                self.judge()
+                return ed.text
             with self.sh.limit():
                 out, done = ed.feed(key)
             await self.show(out)
@@ -582,7 +614,7 @@ class Session:
             await self.flush(sh)
         except ShellSyntax as e:
             sh.status = 2
-            await self.show('%s: %s\n' % ('bash: -c: line 0' if self.p.command else '-bash', e), 2)
+            await self.show(sh.wrong(e, bool(self.p.command)), 2)
         except (Leave, HangUp):
             await self.flush(sh)
             raise
@@ -592,7 +624,7 @@ class Session:
             if str(e) == 'endless loop' and await self.rest(min(90, self.left())):      # a real one hangs until they press Ctrl+C
                 sh.status = 130
                 return await self.show('^C\n' if self.tty else '')
-            await self.show('-bash: fork: retry: Resource temporarily unavailable\n', 2)
+            await self.show('-bash: fork: retry: Resource temporarily unavailable\n' if sh.world.role != 'router' else "sh: can't fork: Resource temporarily unavailable\n", 2)
             await self.rest(.3)
             raise Gone('limit') from None
 
@@ -609,14 +641,14 @@ class Session:
                 await self.show(owner_comes_home(sh))
             sh.steps = 0
             try:
-                line = await self.ask(Ask('> ' if waiting else sh.prompt(), False, past(sh) + sh.history, functools.partial(complete, sh)))
+                line = await self.ask(Ask('> ' if waiting else sh.prompt(), False, past(sh) + sh.history, functools.partial(complete, sh) if not sh.simple else sh.words))
             except Stop:
                 waiting, sh.status = '', 130
                 continue
             if line is None:
                 await self.show(bye if self.tty else '')
                 return
-            if not waiting and self.tty:
+            if not waiting and self.tty and sh.world.role != 'router':
                 new = recall(line, past(sh) + sh.history)
                 if isinstance(new, tuple):
                     await self.show('-bash: %s: event not found\n' % new[0])
@@ -630,7 +662,7 @@ class Session:
             if not waiting.strip():
                 waiting = ''
                 continue
-            if not finished(waiting) and not (self.eof and not self.tty):
+            if sh.unfinished(waiting) and not (self.eof and not self.tty):
                 continue
             text, waiting = waiting.rstrip('\n'), ''
             old = one_line(text)

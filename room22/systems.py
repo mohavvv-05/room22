@@ -45,6 +45,9 @@ ROCKY8 = System(
     admins='wheel', admin_gid=10, first_user='rocky', iface='ens192', auth_log='secure', main_log='messages')
 
 SLIM = System(**{**DEBIAN11.__dict__, 'id': 'slim', 'iface': 'eth0'})       # the inside of a container
+# The small box behind the Telnet door (router.py)
+ROUTER = System(**{**DEBIAN11.__dict__, 'id': 'router', 'family': 'busybox', 'name': 'BusyBox', 'pretty': 'Linux', 'kernel': '5.10.176', 'build': '#0 SMP Mon Mar 11 08:24:17 2024', 'glibc': None, 'iface': 'br0',
+                   'built_by': '(build@buildd) (x86_64-buildroot-linux-musl-gcc (Buildroot 2023.02) 11.3.0, GNU ld (GNU Binutils) 2.38)', 'busybox': 'v1.36.1 (2024-03-11 08:24:17 UTC)'})
 
 # What is installed: name -> version. Used by dpkg, apt, rpm and dnf.
 BASE = {

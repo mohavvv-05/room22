@@ -59,92 +59,128 @@ def alike(a, b):
     return len(a & b) / len(a | b) if a or b else 0.0
 
 
+def begin(e):
+    return {'id': e['id'], 'ip': e['ip'], 't': e['t'], 'commands': [], 'tries': 0, 'seconds': 0,
+            'user': '', 'password': '', 'hassh': None, 'client': '', 'urls': [], 'bait': [], 'keys': [],
+            'rival': False, 'unknown': [], 'tunnels': 0, 'in': False,
+            'person': None, 'uploads': [], 'moves': [], 'looks': [], 'took': [], 'why': '', 'shared': 0,
+            'tools': [], 'won': [], 'thrown': False, 'open': True}
+
+
+def add(v, e):
+    k = e['ev']
+    if k == 'command':
+        v['commands'].append(e['text'])
+    elif k == 'login':
+        v['tries'] += 1
+        if e['ok']:
+            v.update({'in': True, 'user': e['user'], 'password': e.get('password', '(key)')})
+    elif k == 'knock':
+        v['hassh'], v['client'] = e['hassh'], e['client']
+    elif k == 'url':
+        v['urls'].append(e['url'])
+    elif k == 'bait':
+        v['bait'].append(e['path'])
+    elif k == 'key':
+        v['keys'].append(e['print'])
+    elif k == 'rival':
+        v['rival'] = True
+    elif k == 'unknown':
+        v['unknown'].append(e['name'])
+    elif k == 'tunnel':
+        v['tunnels'] += 1
+    elif k == 'person':
+        v['person'] = e['yes']
+    elif k == 'upload':
+        v['uploads'].append({x: e.get(x) for x in ('name', 'size', 'sha256', 'kind', 'arch', 'how')})
+    elif k == 'move':
+        v['moves'].append(e['to'])
+    elif k == 'look':
+        v['looks'].append(e['at'])
+    elif k == 'file' and e['op'] == 'download':
+        v['took'].append(e['path'])
+    elif k == 'tool':
+        v['tools'].append(e['what'])
+    elif k == 'won':
+        v['won'].append(e['over'])
+    elif k == 'thrown':
+        v['thrown'] = True
+    elif k == 'shared':
+        v['shared'] += 1
+    elif k == 'close':
+        v['seconds'], v['why'], v['open'] = e['seconds'], e.get('why', ''), False
+
+
 def visits(events):
-    """Puts the events of each visit together."""
+    """Puts the events of each visit together. All in memory: for a few visits only, else take every() in log.py."""
     out = {}
     for e in events:
-        if 'id' not in e or 'ip' not in e:       # written by the storage program itself
-            continue
-        v = out.setdefault(e['id'], {'id': e['id'], 'ip': e['ip'], 't': e['t'], 'commands': [], 'tries': 0, 'seconds': 0,
-                                     'user': '', 'password': '', 'hassh': None, 'client': '', 'urls': [], 'bait': [], 'keys': [],
-                                     'rival': False, 'unknown': [], 'tunnels': 0, 'in': False,
-                                     'person': None, 'uploads': [], 'moves': [], 'looks': [], 'took': [], 'why': '', 'shared': 0,
-                                     'tools': [], 'won': [], 'thrown': False, 'open': True})
-        k = e['ev']
-        if k == 'command':
-            v['commands'].append(e['text'])
-        elif k == 'login':
-            v['tries'] += 1
-            if e['ok']:
-                v.update({'in': True, 'user': e['user'], 'password': e.get('password', '(key)')})
-        elif k == 'knock':
-            v['hassh'], v['client'] = e['hassh'], e['client']
-        elif k == 'url':
-            v['urls'].append(e['url'])
-        elif k == 'bait':
-            v['bait'].append(e['path'])
-        elif k == 'key':
-            v['keys'].append(e['print'])
-        elif k == 'rival':
-            v['rival'] = True
-        elif k == 'unknown':
-            v['unknown'].append(e['name'])
-        elif k == 'tunnel':
-            v['tunnels'] += 1
-        elif k == 'person':
-            v['person'] = e['yes']
-        elif k == 'upload':
-            v['uploads'].append({x: e.get(x) for x in ('name', 'size', 'sha256', 'kind', 'arch', 'how')})
-        elif k == 'move':
-            v['moves'].append(e['to'])
-        elif k == 'look':
-            v['looks'].append(e['at'])
-        elif k == 'file' and e['op'] == 'download':
-            v['took'].append(e['path'])
-        elif k == 'tool':
-            v['tools'].append(e['what'])
-        elif k == 'won':
-            v['won'].append(e['over'])
-        elif k == 'thrown':
-            v['thrown'] = True
-        elif k == 'shared':
-            v['shared'] += 1
-        elif k == 'close':
-            v['seconds'], v['why'], v['open'] = e['seconds'], e.get('why', ''), False
+        if 'id' in e and 'ip' in e:              # the others are written by the storage program itself
+            add(out.get(e['id']) or out.setdefault(e['id'], begin(e)), e)
     return list(out.values())
 
 
-def families(all_visits):
-    groups = []
-    for v in sorted((v for v in all_visits if v['commands']), key=lambda v: v['t']):
-        lines = shapes(v)
-        mine, best, score = pieces(lines), None, SAME
-        for g in groups:
+SHORT, LONG = 30, 4000       # seconds until nothing more can come: after a knock, and after a visit whose scripts may go on
+
+
+class Groups:
+    """Attackers with the same habits. Of each visit only the numbers stay in memory."""
+    def __init__(self):
+        self.groups, self.known, self.shapes = [], {}, {}
+
+    def add(self, v):
+        if not v['commands']:
+            return
+        key = v['password'], *v['commands']
+        mine = self.shapes.get(key)
+        if mine is None:
+            mine = pieces(shapes(v))
+            if len(self.shapes) < 5000:
+                self.shapes[key] = mine
+        best, score = self.known.get(mine), SAME             # exactly this script was here before
+        for g in self.groups if best is None else ():
             s = max(alike(mine, p) for p in g['samples'])
             s = min(1.0, s + (0.05 if v['hassh'] and v['hassh'] in g['hassh'] else 0))
             if s >= score:
                 best, score = g, s
         if best is None:
-            best = {'samples': [], 'visits': [], 'hassh': Counter(), 'shapes': lines}
-            groups.append(best)
+            best = {'samples': [], 'n': 0, 'hassh': set(), 'ips': set(), 'first': v['t'], 'last': v['t'], 'commands': v['commands'], 'passwords': Counter(), 'rival': False, 'example': ''}
+            self.groups.append(best)
+        if len(self.known) < 20000:
+            self.known[mine] = best
         if len(best['samples']) < 5 and mine not in best['samples']:
             best['samples'].append(mine)
-        best['visits'].append(v)
-        best['hassh'][v['hassh']] += 1
-    return [describe(g) for g in sorted(groups, key=lambda g: -len(g['visits']))]
+        if v['t'] < best['first']:
+            best['first'], best['commands'] = v['t'], v['commands']
+        if v['t'] >= best['last']:
+            best['last'], best['example'] = v['t'], v['id']
+        best['n'] += 1
+        best['hassh'].add(v['hassh'])
+        best['ips'].add(v['ip'])
+        best['passwords'][v['user'] + ':' + v['password']] += 1
+        best['rival'] |= v['rival']
+
+    def list(self):
+        return [describe(g) for g in sorted(self.groups, key=lambda g: (-g['n'], g['first']))]
+
+
+def families(all_visits):
+    groups = Groups()
+    for v in all_visits:
+        groups.add(v)
+    return groups.list()
 
 
 def describe(group):
-    goals, techniques, who = Counter(), {}, group['visits']
-    for c in who[0]['commands']:
+    goals, techniques = Counter(), {}
+    for c in group['commands']:
         for goal, tech, name, _ in explain(c, 9):
             goals[goal] += 1
             techniques[tech] = name
     habit = next(((n, d) for g, n, d in HABITS if goals[g]), ('Quiet Guest', 'types things we do not understand yet'))
-    return {'name': habit[0], 'habit': habit[1], 'visits': len(who), 'addresses': len({v['ip'] for v in who}),
-            'first': min(v['t'] for v in who), 'last': max(v['t'] for v in who), 'techniques': techniques,
-            'passwords': Counter(v['user'] + ':' + v['password'] for v in who).most_common(3),
-            'fights_rival': any(v['rival'] for v in who), 'example': who[-1]['id'], 'commands': who[0]['commands'][:6]}
+    return {'name': habit[0], 'habit': habit[1], 'visits': group['n'], 'addresses': len(group['ips']),
+            'first': group['first'], 'last': group['last'], 'techniques': techniques, 'passwords': group['passwords'].most_common(3),
+            'fights_rival': group['rival'], 'example': group['example'], 'commands': group['commands'][:6]}
 
 
 def number_names(list_):

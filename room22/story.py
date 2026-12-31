@@ -5,9 +5,11 @@ import os
 import re
 import sys
 import time
+from collections import Counter
 
 from .explain import explain
-from .families import families as group, number_names, visits as gather
+from .families import Groups, number_names, visits as gather
+from .log import events, every, newest, one
 
 B, D, C, O, X = '\x1b[1m', '\x1b[2m', '\x1b[36m', '\x1b[33m', '\x1b[0m'
 
@@ -15,18 +17,6 @@ B, D, C, O, X = '\x1b[1m', '\x1b[2m', '\x1b[36m', '\x1b[33m', '\x1b[0m'
 def safe(text):
     """An attacker can put control codes in a command. Never print them raw."""
     return re.sub(r'[\x00-\x08\x0b-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069]', '·', text)
-
-
-def events(folder, days=7):
-    out = []
-    for path in sorted(glob.glob(os.path.join(folder, 'events-*.jsonl')))[-days:]:
-        with open(path, encoding='utf-8') as f:
-            for line in f:
-                try:
-                    out.append(json.loads(line))
-                except ValueError:
-                    pass                      # a line cut in half by a power loss
-    return out
 
 
 WHO = {True: O + 'person ' + X, False: 'program', None: '       '}
@@ -53,12 +43,19 @@ def again(all_events):
 
 
 def visits(folder, *_, only=None):
-    found = events(folder)
-    for v in [v for v in gather(found) if (v['commands'] or v['uploads']) and (only is None or v['person'] == only)][-40:]:
+    if only is None:
+        found = newest(folder)
+    else:                                                    # persons are rare: first who, then what they did
+        who = {e['id']: e['yes'] for e in events(folder, kinds=('person',))}
+        found = events(folder, visits=set([i for i, yes in who.items() if yes == only][-200:]))
+    rows = [v for v in gather(found) if (v['commands'] or v['uploads']) and (only is None or v['person'] == only)][-40:]
+    for v in rows:
         first = v['commands'][0] if v['commands'] else 'sent a file: ' + str(v['uploads'][0]['name'])
         print('%s%s%s  %s  %-15s  %s  %12s  %10s  %s' % (B, v['id'], X, time.strftime('%d %b %H:%M', time.gmtime(v['t'])), v['ip'], WHO[v['person']],
                                                                    count(len(v['commands']), 'command'), lasted(v), safe(first).split('\n')[0][:60]))
-    for (day, ip), (n, inside) in list(again(found).items())[-10:] if only is None else ():
+    if not rows:
+        print('No %s typed anything in the last 7 days.' % ('attacker' if only is None else 'person'))
+    for (day, ip), (n, inside) in list(again(events(folder, kinds=('repeat',))).items())[-10:] if only is None else ():
         print('%s%s  %s came %s more and did nothing new (%d times inside). Only counted.%s' % (D, day, ip, count(n, 'time'), inside, X))
 
 
@@ -203,7 +200,7 @@ def ring(folder, *_):
 
 def timeline(folder, id_, *_):
     """Everything one visitor did, in plain words."""
-    mine = [e for e in events(folder, 60) if id_ and e.get('id', '').startswith(id_)]
+    mine = one(folder, 60, id_)
     if not mine:
         sys.exit('Give the ID of a visit. "visits" lists them.')
     print('%sVisit %s%s from %s, %s UTC' % (B, mine[0]['id'], X, mine[0]['ip'], time.strftime('%d %b %Y %H:%M', time.gmtime(mine[0]['t']))))
@@ -216,17 +213,18 @@ def timeline(folder, id_, *_):
 def uploads(folder, *_):
     """The files attackers brought. We have their hashes, so others may know them."""
     found = {}
-    for e in events(folder, 60):
-        if e['ev'] == 'upload':
-            f = found.setdefault(e['sha256'], {'n': 0, 'ips': set(), 'e': e})
-            f['n'] += 1
-            f['ips'].add(e['ip'])
+    for e in events(folder, 60, kinds=('upload',)):
+        f = found.setdefault(e['sha256'], {'n': 0, 'ips': set(), 'e': e})
+        f['n'] += 1
+        f['ips'].add(e['ip'])
     for sha, f in sorted(found.items(), key=lambda x: -x[1]['n'])[:60]:
         e = f['e']
         kept = os.path.exists(os.path.join(folder, 'samples', sha + '.r22'))
         print('%s%s%s\n  %s, %d bytes, %s, seen %s from %s%s' % (B, sha, X, safe(e['name'] or 'no name'), e['size'], ' '.join(str(e[k]) for k in ('kind', 'arch') if e.get(k)), count(f['n'], 'time'), count(len(f['ips']), 'address'), ', kept' if kept else ''))
     if found:
         print('\nTo see what the world knows about a file, search its hash on virustotal.com. Do not upload anything.')
+    else:
+        print('Nobody brought a file yet.')
 
 
 def sample(folder, sha, file=None):
@@ -258,7 +256,12 @@ def company(folder, *_):
 
 
 def families(folder, *_):
-    for f in number_names(group(gather(events(folder, 60)))):
+    groups = Groups()
+    for v, *_ in every(folder, 60):
+        groups.add(v)
+    if not groups.groups:
+        print('Nobody typed anything yet.')
+    for f in number_names(groups.list()):
         print('%s%s%s  %s\n  %s from %s%s' % (B, f['name'], X, f['habit'], count(f['visits'], 'visit'), count(f['addresses'], 'address'),
                                                              ', kills our fake rival miner' if f['fights_rival'] else ''))
         print('  %s%s%s' % (D, safe(f['commands'][0])[:110], X))
@@ -266,30 +269,34 @@ def families(folder, *_):
 
 
 def report(folder, *_):
-    ev = events(folder)
-    v = gather(ev)
-    inside = [x for x in v if x['commands']]
-    unknown = {}
-    for x in v:
-        for n in x['unknown']:
-            unknown[n] = unknown.get(n, 0) + 1
+    n, kinds, ips, files, unknown, looks, groups = Counter(), Counter(), set(), set(), Counter(), Counter(), Groups()
+    longest, wasted = 0, 0
+    for e in events(folder, kinds=('repeat', 'bug', 'won')):
+        kinds[e['ev']] += e['visits'] if e['ev'] == 'repeat' else 1
+        if e['ev'] == 'repeat':
+            n.update({'tries': e['tries'], 'in': e['in'], 'telnet': e.get('telnet', 0)})
+    for v, _, many in every(folder):
+        ips.add(v['ip'])
+        n.update({'visits': many, 'tries': v['tries'] * many, 'telnet': (v['client'] == 'telnet') * many})
+        if not v['in']:
+            continue
+        groups.add(v)
+        n.update({'in': 1, 'typed': bool(v['commands']), 'commands': len(v['commands']), 'bait': bool(v['bait']), 'keys': bool(v['keys']), 'tunnels': bool(v['tunnels']),
+                  'person': bool(v['commands']) and v['person'] is True, 'moves': bool(v['moves']), 'uploads': len(v['uploads']), 'took': bool(v['took']), 'shared': bool(v['shared']), 'tools': bool(v['tools'])})
+        files.update(u['sha256'] for u in v['uploads'])
+        unknown.update(v['unknown'])
+        looks.update(sorted(set(v['looks'])))
+        longest = max(longest, v['seconds'] if v['commands'] else 0)
+        wasted += v['seconds']
     print('%sLast 7 days in Room 22%s' % (B, X))
-    for label, n in [('Connections', len(v)), ('Repeats, only counted', sum(e['visits'] for e in ev if e['ev'] == 'repeat')), ('Addresses', len({x['ip'] for x in v})), ('Password tries', sum(x['tries'] for x in v)),
-                     ('Got in', sum(x['in'] for x in v)), ('Typed something', len(inside)), ('Commands recorded', sum(len(x['commands']) for x in v)),
-                     ('Longest visit (s)', max([x['seconds'] for x in inside] or [0])), ('Took the bait', sum(bool(x['bait']) for x in v)),
-                     ('Left a key', sum(bool(x['keys']) for x in v)), ('Tried to use us as a proxy', sum(bool(x['tunnels']) for x in v)),
-                     ('Typed by a person', sum(x['person'] is True for x in inside)), ('Went to another machine', sum(bool(x['moves']) for x in v)),
-                     ('Files brought to us', sum(len(x['uploads']) for x in v)), ('Different files', len({u['sha256'] for x in v for u in x['uploads']})), ('Took files away', sum(bool(x['took']) for x in v)),
-                     ('Used a leaked password', sum(bool(x['shared']) for x in v)), ('Started a tool', sum(bool(x['tools']) for x in v)), ('Came by Telnet', sum(x['client'] == 'telnet' for x in v)), ('Families', len(group(v))), ('Our own bugs', sum(e['ev'] == 'bug' for e in ev))]:
-        print('  %-28s %s' % (label, n))
-    looks = {}
-    for x in v:
-        for topic in set(x['looks']):
-            looks[topic] = looks.get(topic, 0) + 1
-    wasted = sum(x['seconds'] for x in v if x['in'])
+    for label, many in [('Connections', n['visits'] + kinds['repeat']), ('Only counted, all repeats', kinds['repeat']), ('Addresses', len(ips)), ('Password tries', n['tries']), ('Got in', n['in']), ('Typed something', n['typed']),
+                        ('Commands recorded', n['commands']), ('Longest visit (s)', longest), ('Took the bait', n['bait']), ('Left a key', n['keys']), ('Tried to use us as a proxy', n['tunnels']),
+                        ('Typed by a person', n['person']), ('Went to another machine', n['moves']), ('Files brought to us', n['uploads']), ('Different files', len(files)), ('Took files away', n['took']),
+                        ('Used a leaked password', n['shared']), ('Started a tool', n['tools']), ('Came by Telnet', n['telnet']), ('Families', len(groups.groups)), ('Our own bugs', kinds['bug'])]:
+        print('  %-28s %s' % (label, many))
     print('  %-28s %s' % ('Time they lost here', '%d hours %d minutes' % (wasted // 3600, wasted % 3600 // 60)))
-    print('  %-28s %s' % ('Fights won', sum(e['ev'] == 'won' for e in ev)))
+    print('  %-28s %s' % ('Fights won', kinds['won']))
     if looks:
-        print('  What they want to know:', ', '.join('%s %d' % x for x in sorted(looks.items(), key=lambda x: -x[1])[:8]))
+        print('  What they want to know:', ', '.join('%s %d' % x for x in looks.most_common(8)))
     if unknown:
-        print('  Commands to write next:', ', '.join(safe(k) for k, _ in sorted(unknown.items(), key=lambda x: -x[1])[:12]))
+        print('  Commands to write next:', ', '.join(safe(k) for k, _ in unknown.most_common(12)))
